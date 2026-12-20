@@ -265,6 +265,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       }
 
+      case MSG.MATCH_INTERMISSION_RECAP: {
+        const { preTail, postHead, intermissionEndSec } = msg.payload || {};
+        if (!preTail || !postHead || !Number.isFinite(intermissionEndSec)) {
+          sendResponse({ ok: true, match: null });
+          break;
+        }
+        const match = matchRecapAudio(preTail, postHead, {
+          minWindowSec: 4.0,
+          maxStartSec: intermissionEndSec + 3.5,
+          minSpecCorr: 0.80,
+          minDeltaCorr: 0.74
+        });
+        if (
+          match &&
+          match.estimatedRecapEndSec > intermissionEndSec + 2.0 &&
+          match.estimatedRecapEndSec <= intermissionEndSec + 40.0
+        ) {
+          sendResponse({ ok: true, match });
+        } else {
+          sendResponse({ ok: true, match: null });
+        }
+        break;
+      }
+
       case MSG.SAVE_THEME_FP: {
         const { seasonKey, kind, fingerprint } = msg.payload || {};
         if (seasonKey && kind && fingerprint) {

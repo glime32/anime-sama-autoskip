@@ -826,6 +826,18 @@
         break;
       }
 
+      case 'EXTRACT_INTERMISSION_RECAP': {
+        const { index, preStart, preDuration, postStart, postDuration } = payload || {};
+        const [preTail, postHead] = await Promise.all([
+          extractOfflineAudioFingerprint(preStart, preDuration, 3),
+          extractOfflineAudioFingerprint(postStart, postDuration, 3)
+        ]);
+        if (preTail && postHead) {
+          emitToController('INTERMISSION_RECAP_FP_EXTRACTED', { index, preTail, postHead });
+        }
+        break;
+      }
+
       case 'SET_FS_CONFIG': {
         if (typeof payload?.preserveFullscreen === 'boolean') {
           preserveFullscreenEnabled = payload.preserveFullscreen;

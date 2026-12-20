@@ -324,4 +324,42 @@ test('MHA S2E11: detects implicit 8.6s leading branding gap in Anime-Skip', () =
   assert.equal(fused.recap.end, 78);
   assert.equal(fused.opening.start, 78);
   assert.equal(fused.opening.end, 168);
+  assert.equal(fused.intermissions.length, 1, 'S2E11 verified override provides missing eyecatch');
+  assert.equal(fused.intermissions[0].start, 718);
+  assert.equal(fused.intermissions[0].end, 726);
+});
+
+test('MHA S2E10: merges post-interlude Recap chapter (Transition -> Recap -> Canon) into intermission recapEnd', () => {
+  const desc = resolveEpisodeDescriptor({
+    pathname: '/catalogue/my-hero-academia/saison2/vostfr/',
+    episodeIndex: 9,
+    episodeLabel: 'Episode 10'
+  });
+  const fused = fuseTimestamps({
+    actualDuration: 1430.0,
+    descriptor: desc,
+    introDb: {
+      intro: { start_sec: 66.95, end_sec: 156.95, confidence: 1, submission_count: 3 },
+      recap: { start_sec: 0, end_sec: 66, confidence: 1, submission_count: 1 },
+      outro: { start_sec: 1311.06, end_sec: 1401.11, confidence: 1, submission_count: 2 }
+    },
+    animeSkipEpisode: {
+      baseDuration: 1438.44,
+      timestamps: [
+        { at: 0, type: { name: 'Branding' } },
+        { at: 8.67, type: { name: 'Recap' } },
+        { at: 74.55, type: { name: 'Intro' } },
+        { at: 164.5, type: { name: 'Canon' } },
+        { at: 622.52, type: { name: 'Transition' } },
+        { at: 630.6, type: { name: 'Recap' } },
+        { at: 643.36, type: { name: 'Canon' } },
+        { at: 1318.49, type: { name: 'Credits' } },
+        { at: 1408.51, type: { name: 'Preview' } }
+      ]
+    }
+  });
+  assert.equal(fused.intermissions.length, 1);
+  assert.ok(fused.intermissions[0].start >= 614 && fused.intermissions[0].start <= 616);
+  assert.ok(fused.intermissions[0].end >= 622 && fused.intermissions[0].end <= 624);
+  assert.ok(fused.intermissions[0].recapEnd >= 635 && fused.intermissions[0].recapEnd <= 637, `recapEnd=${fused.intermissions[0].recapEnd}`);
 });

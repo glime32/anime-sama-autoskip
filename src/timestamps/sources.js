@@ -111,6 +111,9 @@ export function selectAnimeSkipEpisode(episodes, { season, episode, absoluteEpis
       score = 800 + tsCount;
     } else if (matchSeason && matchNum) {
       score = 600 + tsCount;
+    } else if (matchAbs) {
+      // Catches typo'd season strings on Anime-Skip (e.g. MHA S3E10 labeled season="310", absoluteNumber="48")
+      score = 500 + tsCount;
     } else {
       continue;
     }

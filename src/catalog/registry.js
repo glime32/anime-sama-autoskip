@@ -25,6 +25,10 @@ export const ANIME_CATALOG = Object.freeze({
       '8': { malId: 60098, episodes: 12, absoluteOffset: 159 }
     },
     overrides: {
+      '2:11': {
+        // Anime-Skip S2E11 omitted the Transition start marker before 734.61s Canon (measured exact 8s eyecatch)
+        intermissions: [{ start: 718.0, end: 726.0 }]
+      },
       '2:25': {
         preferAnimeSkipCredits: true,
         hasPostCredits: true

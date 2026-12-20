@@ -50,6 +50,8 @@
   let activeEpisodeIndex = null;
   let qualityApplied = false;
   let durationReported = 0;
+  let endingGuardUntil = 0;
+  let autoDismissResumeUntil = 0;
 
   // Offline audio fingerprint flags (zero live WebAudio!)
   let themeExtractScheduled = false;
@@ -67,6 +69,8 @@
       postOpRecapUndone: false,
       intermissionSkipped: new Set(),
       intermissionUndone: new Set(),
+      intermissionPrefetched: new Set(),
+      intermissionRecapChecked: new Set(),
       edHandled: false,
       edUndone: false,
       postCreditsNextTriggered: false,
@@ -207,6 +211,8 @@
 
   // --- Preload Mode Lifecycle ---
   let preloadSeekDone = false;
+  let preloadSeekAt = 0;
+  let preloadSeekRetried = false;
   let preloadAbortTimer = null;
 
   function drivePreloadMode() {
@@ -228,10 +234,19 @@
       postToMain('PLAY', {});
     }
 
-    if (videoEl.readyState >= 1 && targetStart > 2 && !preloadSeekDone) {
-      preloadSeekDone = true;
-      postToMain('SEEK', { time: targetStart, keepPlaying: true });
-      return;
+    // Wait until site intro is dismissed & metadata is ready so JWPlayer honors the seek!
+    if (videoEl.readyState >= 1 && !siteIntroActive && targetStart > 2) {
+      if (!preloadSeekDone) {
+        preloadSeekDone = true;
+        preloadSeekAt = performance.now();
+        postToMain('SEEK', { time: targetStart, keepPlaying: true });
+        return;
+      }
+      if (!preloadSeekRetried && performance.now() - preloadSeekAt > 1800 && videoEl.currentTime < targetStart - 12) {
+        preloadSeekRetried = true;
+        postToMain('SEEK', { time: targetStart, keepPlaying: true });
+        return;
+      }
     }
 
     let bufferedAhead = 0;
@@ -306,6 +321,11 @@
       postToHost('VIDEO_METADATA', { duration: dur });
     }
 
+    // Auto-dismiss Vidmoly's "#resume-overlay" on auto-transitioned episodes so a stale saved position never interferes
+    if (autoDismissResumeUntil > now && document.getElementById('resume-overlay')) {
+      postToMain('DISMISS_RESUME_PROMPT', {});
+    }
+
     // Never seek while Vidmoly's site intro overlay is active or before decoder has frames ready!
     if (siteIntroActive || videoEl.readyState < 2) return;
 
@@ -328,7 +348,8 @@
       }
       if (Array.isArray(tsCheck.intermissions)) {
         tsCheck.intermissions.forEach((im, idx) => {
-          if (prevT >= im.end - 2 && t >= im.start - 2 && t < im.end - 1) {
+          const imEnd = im.recapEnd && settings.skipRecap === 'auto' ? im.recapEnd : im.end;
+          if (prevT >= imEnd - 2 && t >= im.start - 2 && t < imEnd - 1) {
             guards.intermissionUndone.add(idx);
           }
         });
@@ -486,25 +507,48 @@
       }
     }
 
-    // 5. Mid-Episode Intermission / Eyecatch Skip (Anime-Skip "Transition" chapters)
+    // 5. Mid-Episode Intermission / Eyecatch Skip (+ Post-Interlude Recap merge & offline audio repeat check)
     if (Array.isArray(ts.intermissions) && ts.intermissions.length > 0 && settings.skipIntermission !== 'off') {
       let inAnyIntermission = false;
       for (let i = 0; i < ts.intermissions.length; i++) {
         const im = ts.intermissions[i];
         if (guards.intermissionSkipped.has(i) || guards.intermissionUndone.has(i)) continue;
-        if (t >= im.start - 0.15 && t < im.end - 1.2) {
+
+        const mergeInterRecap = Boolean(im.recapEnd && settings.skipRecap === 'auto');
+        const effectiveEnd = mergeInterRecap ? im.recapEnd : im.end;
+
+        // ~18s before intermission: check offline audio repeat if DB didn't mark post-interlude recap, or prefetch target
+        if (t >= Math.max(0, im.start - 20) && t < im.start - 2 && !videoEl.paused) {
+          if (!im.recapEnd && settings.audioRecapDetection && settings.skipRecap === 'auto' && !guards.intermissionRecapChecked.has(i)) {
+            guards.intermissionRecapChecked.add(i);
+            guards.intermissionPrefetched.add(i);
+            postToMain('EXTRACT_INTERMISSION_RECAP', {
+              index: i,
+              preStart: Math.max(0, im.start - 20),
+              preDuration: Math.min(20, im.start),
+              postStart: im.end,
+              postDuration: 22
+            });
+          } else if (settings.preloadPostOpening && !guards.intermissionPrefetched.has(i)) {
+            guards.intermissionPrefetched.add(i);
+            postToMain('PREFETCH_HLS_AT', { time: effectiveEnd + 0.1, count: 2 });
+          }
+        }
+
+        if (t >= im.start - 0.15 && t < effectiveEnd - 1.2) {
           inAnyIntermission = true;
-          const target = im.end + 0.1;
+          const target = effectiveEnd + 0.1;
+          const label = mergeInterRecap ? 'Intermission + Résumé passés' : 'Intermission passée';
           if (settings.skipIntermission === 'auto') {
             guards.intermissionSkipped.add(i);
-            executeSeek(target, 'intermission', 'Intermission passée', t, { intermissionIndex: i });
+            executeSeek(target, 'intermission', label, t, { intermissionIndex: i });
             return;
           } else if (guards.activePromptKind !== `intermission-${i}`) {
             guards.activePromptKind = `intermission-${i}`;
             postToHost('SHOW_SKIP_PROMPT', {
               kind: 'intermission',
               intermissionIndex: i,
-              label: "Passer l'intermission",
+              label: mergeInterRecap ? "Passer l'intermission + résumé" : "Passer l'intermission",
               targetSec: target
             });
           }
@@ -516,8 +560,11 @@
       }
     }
 
+    // Safety guard: never fire Ending or Post-Credits jumps during the first 4s after an auto-transition!
+    const episodeSettled = now >= endingGuardUntil;
+
     // 6. Ending (ED) & Post-Credits Scene Protection
-    if (ts.ending && settings.skipEnding !== 'off' && !guards.edHandled && !guards.edUndone) {
+    if (episodeSettled && ts.ending && settings.skipEnding !== 'off' && !guards.edHandled && !guards.edUndone) {
       const edStart = Math.max(0, ts.ending.start - Math.max(0.4, settings.endingStartMargin || 0.4));
       if (t >= edStart && t < ts.ending.end - 2.5) {
         const hasPostCredits = Boolean(ts.postCredits && settings.protectPostCredits);
@@ -564,7 +611,7 @@
     }
 
     // 7. Post-Credits Scene Finished -> Launch Next Episode
-    if (ts.postCredits && !guards.postCreditsNextTriggered && settings.autoNextEpisode && (state.hasNextEpisode || state.hasNextSeason)) {
+    if (episodeSettled && ts.postCredits && !guards.postCreditsNextTriggered && settings.autoNextEpisode && (state.hasNextEpisode || state.hasNextSeason)) {
       const postEnd = ts.preview?.start || ts.postCredits.end;
       if (ts.postCredits.explicit && Number.isFinite(postEnd) && postEnd > ts.postCredits.start + 3) {
         if (t >= postEnd) {
@@ -687,6 +734,9 @@
       }
       case 'SITE_INTRO_STATE': {
         siteIntroActive = Boolean(payload?.active);
+        if (!siteIntroActive && isPreloadFrame) {
+          drivePreloadMode();
+        }
         break;
       }
       case 'SITE_INTRO_SKIPPED': {
@@ -721,6 +771,18 @@
         }
         break;
       }
+      case 'INTERMISSION_RECAP_FP_EXTRACTED': {
+        if (isPreloadFrame || !payload?.preTail || !payload?.postHead) break;
+        const im = state.timestamps?.intermissions?.[payload.index];
+        if (!im || im.recapEnd) break;
+        postToHost('MATCH_INTERMISSION_RECAP', {
+          index: payload.index,
+          preTail: payload.preTail,
+          postHead: payload.postHead,
+          intermissionEndSec: im.end
+        });
+        break;
+      }
       case 'PREFETCH_RESULT':
       case 'HLS_PLAYLIST_READY': {
         postToHost(event, payload);
@@ -747,6 +809,13 @@
           audioRecapMatched = false;
         }
         if (incomingEpIdx !== null) activeEpisodeIndex = incomingEpIdx;
+        if (payload?.autoTransitioned) {
+          endingGuardUntil = performance.now() + 4000;
+          autoDismissResumeUntil = performance.now() + 8000;
+          if (document.getElementById('resume-overlay')) {
+            postToMain('DISMISS_RESUME_PROMPT', {});
+          }
+        }
 
         state.settings = payload?.settings || state.settings;
         state.timestamps = payload?.timestamps ?? state.timestamps;
@@ -820,7 +889,11 @@
         offlineRecapHeadRequested = false;
         offlineRecapTailRequested = false;
         audioRecapMatched = false;
+        endingGuardUntil = performance.now() + 4000;
+        autoDismissResumeUntil = performance.now() + 8000;
 
+        if (typeof payload?.episodeIndex === 'number') activeEpisodeIndex = payload.episodeIndex;
+        if (typeof payload?.preloadTargetStart === 'number') state.preloadTargetStart = payload.preloadTargetStart;
         if (payload?.settings) state.settings = payload.settings;
         if (payload?.timestamps !== undefined) state.timestamps = payload.timestamps;
         if (payload?.descriptor) state.descriptor = payload.descriptor;
@@ -828,6 +901,10 @@
         if (payload?.hasThemeFp) state.hasThemeFp = payload.hasThemeFp;
         state.hasNextEpisode = Boolean(payload?.hasNextEpisode);
         state.hasNextSeason = Boolean(payload?.hasNextSeason);
+
+        if (document.getElementById('resume-overlay')) {
+          postToMain('DISMISS_RESUME_PROMPT', {});
+        }
 
         postToMain('SET_FS_CONFIG', {
           preserveFullscreen: Boolean(state.settings?.preserveFullscreen),
@@ -850,17 +927,30 @@
           qualityApplied = true;
         }
 
-        const ct = videoEl ? videoEl.currentTime : 0;
-        if (state.timestamps?.recap && ct >= state.timestamps.recap.end - 2) guards.recapSkipped = true;
-        if (state.timestamps?.opening && ct >= state.timestamps.opening.end - 2) guards.opSkipped = true;
-        if (state.timestamps?.postOpRecap && ct >= state.timestamps.postOpRecap.end - 2) guards.postOpRecapSkipped = true;
+        // Sanity check: if preloaded video somehow landed far past expected start (e.g. near ending), snap back to targetStart!
+        const expectedStart = Math.max(0, Number(state.preloadTargetStart) || 0);
+        let ct = videoEl ? videoEl.currentTime : 0;
+        if (videoEl && ct > Math.max(300, expectedStart + 60)) {
+          postToMain('SEEK', { time: expectedStart, keepPlaying: true });
+          ct = expectedStart;
+        }
+
+        if (state.timestamps?.recap && ct >= state.timestamps.recap.end - 2 && ct <= state.timestamps.recap.end + 120) {
+          guards.recapSkipped = true;
+        }
+        if (state.timestamps?.opening && ct >= state.timestamps.opening.end - 2 && ct <= state.timestamps.opening.end + 120) {
+          guards.opSkipped = true;
+        }
+        if (state.timestamps?.postOpRecap && ct >= state.timestamps.postOpRecap.end - 2 && ct <= state.timestamps.postOpRecap.end + 120) {
+          guards.postOpRecapSkipped = true;
+        }
 
         postToMain('PLAY', {});
         if (videoEl) videoEl.play().catch(() => {});
         scheduleSilentThemeLearning();
 
         postToHost('ACTIVATED_OK', {
-          currentTime: videoEl ? Math.round(videoEl.currentTime * 100) / 100 : 0,
+          currentTime: videoEl ? Math.round(ct * 100) / 100 : 0,
           duration: videoEl && Number.isFinite(videoEl.duration) ? videoEl.duration : null
         });
         break;
@@ -923,6 +1013,19 @@
               targetSec: finalTarget
             });
           }
+        }
+        break;
+      }
+
+      case 'INTERMISSION_RECAP_MATCH_RESULT': {
+        const idx = payload?.index;
+        const match = payload?.match;
+        if (!match || !Number.isInteger(idx)) break;
+        const im = state.timestamps?.intermissions?.[idx];
+        if (!im || im.recapEnd) break;
+        if (match.estimatedRecapEndSec > im.end + 2 && match.estimatedRecapEndSec <= im.end + 40) {
+          im.recapEnd = Math.round(match.estimatedRecapEndSec * 100) / 100;
+          im.recapSource = 'audio';
         }
         break;
       }

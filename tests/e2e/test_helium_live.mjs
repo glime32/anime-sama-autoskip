@@ -525,7 +525,84 @@ async function main() {
     assert.ok(parseFloat(fsActiveOpacity) > 0.7, `Expected visible button on mousemove, got ${fsActiveOpacity}`);
     assert.equal(fsIdleOpacity, '0', 'Corner fullscreen button MUST hide completely when mouse is idle!');
 
-    console.log('\nALL 6 LIVE HELIUM E2E TESTS (INCLUDING CONTINUOUS PLAYBACK, INTERMISSION & IDLE-HIDE FS) PASSED!');
+    // =========================================================================
+    // TEST 7: MHA S2E10 Post-Interlude Recap + S2E11 Eyecatch -> S2E12 Fullscreen Preloaded Swap (Never jumps to 21:20!)
+    // =========================================================================
+    console.log('\n=== TEST 7: MHA S2E10 Post-Interlude Recap + S2E11 Eyecatch -> S2E12 Preloaded Swap ===');
+    await cdp.send('Page.navigate', { url: 'https://anime-sama.tv/catalogue/my-hero-academia/saison2/vostfr/' }, pageSid);
+    await waitFor(() => cdp.eval(pageSid, `Boolean(document.getElementById('selectEpisodes') && document.getElementById('asStatusChip'))`), 20000, 300, 'S2 page ready');
+    await sleep(1200);
+
+    // 7a. Switch to S2E10 and verify Transition + Post-Interlude Recap skips past ~635s (NOT just 622s!)
+    await cdp.eval(pageSid, `(() => { const s = document.getElementById('selectEpisodes'); s.selectedIndex = 9; if (typeof window.selectEpisode === 'function') window.selectEpisode(); })()`);
+    const s2e10Chip = await waitFor(
+      () => cdp.eval(pageSid, `(() => { const t = document.getElementById('asStatusChip')?.textContent || ''; return t.includes('Mid 10:1') ? t : null; })()`),
+      15000,
+      300,
+      'S2E10 chip with Mid'
+    );
+    console.log('  [PASS] S2E10 chip:', s2e10Chip);
+    const s2e10Player = await getActivePlayer(20000);
+    await cdp.eval(s2e10Player.sid, `(async () => { const v = document.querySelector('video'); if (v) { v.muted = true; await v.play().catch(()=>{}); } })()`);
+    await sleep(1500);
+    await cdp.eval(s2e10Player.sid, `(() => { const v = document.querySelector('video'); if (v) { v.currentTime = 615.5; v.play().catch(()=>{}); } })()`);
+    const s2e10AfterMid = await waitFor(
+      () => cdp.eval(s2e10Player.sid, `(() => { const v = document.querySelector('video'); return v && v.currentTime >= 634 ? v.currentTime : null; })()`),
+      12000,
+      250,
+      'S2E10 intermission + post-interlude recap skip (>=634s)'
+    );
+    console.log(`  [PASS] S2E10 intermission + post-interlude recap skipped cleanly to ${s2e10AfterMid.toFixed(2)}s!`);
+    assert.ok(s2e10AfterMid >= 634 && s2e10AfterMid <= 645, `Expected post-interlude recap end ~635.5s, got ${s2e10AfterMid}`);
+
+    // 7b. Switch to S2E11, verify missing eyecatch override (718..726s) AND clean preloaded swap -> S2E12 (~152s, NEVER 21:20!)
+    await cdp.eval(pageSid, `(() => { const s = document.getElementById('selectEpisodes'); s.selectedIndex = 10; if (typeof window.selectEpisode === 'function') window.selectEpisode(); })()`);
+    const s2e11Chip = await waitFor(
+      () => cdp.eval(pageSid, `(() => { const t = document.getElementById('asStatusChip')?.textContent || ''; return t.includes('Mid 11:58') && t.includes('ED 21:51') ? t : null; })()`),
+      15000,
+      300,
+      'S2E11 chip with Mid 11:58 & ED 21:51'
+    );
+    console.log('  [PASS] S2E11 chip:', s2e11Chip);
+    const s2e11Player = await waitFor(async () => {
+      const p = await getActivePlayer(5000).catch(() => null);
+      return p && p.href !== s2e10Player.href ? p : null;
+    }, 20000, 400, 'S2E11 iframe loaded');
+    await cdp.eval(s2e11Player.sid, `(async () => { const v = document.querySelector('video'); if (v) { v.muted = true; await v.play().catch(()=>{}); } })()`);
+    await sleep(2000);
+    await cdp.eval(s2e11Player.sid, `(() => { const v = document.querySelector('video'); if (v) { v.currentTime = 718.5; v.play().catch(()=>{}); } })()`);
+    const s2e11AfterMid = await waitFor(
+      () => cdp.eval(s2e11Player.sid, `(() => { const v = document.querySelector('video'); return v && v.currentTime >= 725.5 ? v.currentTime : null; })()`),
+      12000,
+      250,
+      'S2E11 eyecatch override skip (718 -> 726s)'
+    );
+    console.log(`  [PASS] S2E11 eyecatch skipped cleanly to ${s2e11AfterMid.toFixed(2)}s!`);
+    assert.ok(s2e11AfterMid >= 725.5 && s2e11AfterMid <= 736, `Expected ~726.1s, got ${s2e11AfterMid}`);
+
+    // Trigger warm preload of S2E12 and let S2E11 cross ED 21:51 (1311.08s) -> S2E12
+    await cdp.eval(s2e11Player.sid, `(() => { const v = document.querySelector('video'); if (v) { v.currentTime = 1272; v.play().catch(()=>{}); } })()`);
+    await waitFor(
+      () => cdp.eval(pageSid, `document.getElementById('asStatusChip')?.textContent?.includes('Suivant prêt')`),
+      20000,
+      400,
+      'S2E12 preloaded ready'
+    );
+    await cdp.eval(s2e11Player.sid, `(() => { const v = document.querySelector('video'); if (v) { v.currentTime = 1310.2; v.play().catch(()=>{}); } })()`);
+    await waitFor(
+      () => cdp.eval(pageSid, `document.getElementById('selectEpisodes')?.selectedIndex === 11`),
+      12000,
+      250,
+      'Swapped cleanly to S2E12'
+    );
+    await sleep(5000); // Wait past the 4s settle window too to verify S2E12 NEVER jumps to 21:20!
+    const s2e12Player = await getActivePlayer(10000);
+    const s2e12State = await cdp.eval(s2e12Player.sid, `(() => { const v = document.querySelector('video'); return v ? { ct: v.currentTime, paused: v.paused, rs: v.readyState } : null; })()`);
+    console.log('  [PASS] S2E12 state 5s after S2E11->S2E12 swap:', s2e12State);
+    assert.ok(s2e12State && s2e12State.ct >= 150 && s2e12State.ct <= 175, `S2E12 jumped to wrong time! Expected ~155-160s, got ${JSON.stringify(s2e12State)}`);
+    assert.equal(s2e12State.paused, false, 'S2E12 should be actively playing after swap');
+
+    console.log('\nALL 7 LIVE HELIUM E2E TESTS (INCLUDING POST-INTERLUDE RECAP & S2E11->S2E12 SWAP) PASSED!');
   } finally {
     cdp?.close();
     proc.kill('SIGTERM');

@@ -171,16 +171,36 @@ export function parseAnimeSkipTimeline(episode, actualDuration) {
   }
 
   // Mid-episode eyecatch / intermission ("Transition" in Anime-Skip, typically 4-16s in middle of episode)
-  const intermissions = chapters
-    .filter(
-      (c) =>
-        /^Transition$/i.test(c.type) &&
-        c.end - c.start >= 3 &&
-        c.end - c.start <= 20 &&
-        c.start >= actualDuration * 0.18 &&
-        c.end <= actualDuration * 0.85
-    )
-    .map((c) => ({ start: c.start, end: c.end, source: 'anime-skip' }));
+  // Also merges any immediately following post-interlude Recap chapter (Transition -> Recap -> Canon)
+  const intermissions = [];
+  for (let i = 0; i < chapters.length; i++) {
+    const c = chapters[i];
+    if (
+      /^Transition$/i.test(c.type) &&
+      c.end - c.start >= 3 &&
+      c.end - c.start <= 20 &&
+      c.start >= actualDuration * 0.18 &&
+      c.end <= actualDuration * 0.85
+    ) {
+      const next = chapters[i + 1];
+      let recapEnd = null;
+      if (
+        next &&
+        next.type === 'Recap' &&
+        next.start - c.end <= 3 &&
+        next.end - next.start >= 2 &&
+        next.end - next.start <= 60
+      ) {
+        recapEnd = next.end;
+      }
+      intermissions.push({
+        start: c.start,
+        end: c.end,
+        ...(recapEnd != null ? { recapEnd } : {}),
+        source: 'anime-skip'
+      });
+    }
+  }
 
   // Rich chapter-complete timeline indicator: >= 5 chapters with Intro + Credits matching real video length (<= 6s diff)
   const isRichVerified = Boolean(
@@ -260,7 +280,11 @@ function shiftSeg(seg, delta, duration) {
   if (!seg) return null;
   const s = Math.max(0, Math.min(duration, round2(seg.start + delta)));
   const e = seg.end == null ? null : Math.max(s, Math.min(duration, round2(seg.end + delta)));
-  return { ...seg, start: s, end: e };
+  const out = { ...seg, start: s, end: e };
+  if (seg.recapEnd != null) {
+    out.recapEnd = Math.max(e ?? s, Math.min(duration, round2(seg.recapEnd + delta)));
+  }
+  return out;
 }
 
 /**
@@ -544,10 +568,20 @@ export function fuseTimestamps({
     if (!seg || manualOffset === 0) return seg;
     const s = Math.max(0, Math.min(duration, round2(seg.start + manualOffset)));
     const e = seg.end == null ? null : Math.max(s, Math.min(duration, round2(seg.end + manualOffset)));
-    return { ...seg, start: s, end: e };
+    const out = { ...seg, start: s, end: e };
+    if (seg.recapEnd != null) {
+      out.recapEnd = Math.max(e ?? s, Math.min(duration, round2(seg.recapEnd + manualOffset)));
+    }
+    return out;
   };
 
-  const intermissions = (alignedAs?.intermissions || []).map((seg) => applyOff(seg));
+  const baseIntermissions =
+    alignedAs?.intermissions?.length > 0
+      ? alignedAs.intermissions
+      : Array.isArray(override?.intermissions)
+        ? override.intermissions.map((seg) => ({ ...seg, source: 'override' }))
+        : [];
+  const intermissions = baseIntermissions.map((seg) => applyOff(seg));
 
   return {
     duration: round2(duration),

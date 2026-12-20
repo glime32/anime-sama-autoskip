@@ -22,6 +22,7 @@
     FETCH_TIMESTAMPS: 'AS_FETCH_TIMESTAMPS',
     SAVE_RECAP_FP: 'AS_SAVE_RECAP_FP',
     MATCH_RECAP_FP: 'AS_MATCH_RECAP_FP',
+    MATCH_INTERMISSION_RECAP: 'AS_MATCH_INTERMISSION_RECAP',
     SAVE_THEME_FP: 'AS_SAVE_THEME_FP',
     MATCH_THEME_FP: 'AS_MATCH_THEME_FP',
     SAVE_SEASON_OFFSET: 'AS_SAVE_SEASON_OFFSET',
@@ -44,7 +45,11 @@
   let currentSeasonOffset = 0;
   let lastKnownDuration = null;
   let activeFrameId = null;
+  let activeIframeEl = null;
   let episodeLoadSeq = 0;
+  let advanceInProgress = false;
+  let suppressStateChangeUntil = 0;
+  let pendingAutoTransition = false;
 
   // Next-episode warm preloader state
   let preloadState = null;
@@ -465,103 +470,145 @@
     publishTabStatus();
   }
 
+  function sendToActiveIframe(command, payload = {}) {
+    const active = getActiveIframe();
+    if (!active || (activeIframeEl && active !== activeIframeEl)) return;
+    if (!activeIframeEl) return;
+    sendToIframe(active, command, payload);
+  }
+
   async function advanceToNextEpisode() {
-    if (!snapshot) return;
+    if (!snapshot || advanceInProgress) return;
+    advanceInProgress = true;
     hideSkipPrompt();
 
-    // Case A: Next episode exists in current season AND warm preloader is ready -> ZERO-DELAY ATOMIC SWAP!
-    if (
-      snapshot.hasNextEpisode &&
-      preloadState &&
-      preloadState.episodeIndex === snapshot.episodeIndex + 1 &&
-      preloadState.iframe &&
-      preloadState.iframe.isConnected
-    ) {
-      const pre = preloadState;
-      preloadState = null;
+    try {
+      // Case A: Next episode exists in current season AND warm preloader is ready -> ZERO-DELAY ATOMIC SWAP!
+      if (
+        snapshot.hasNextEpisode &&
+        preloadState &&
+        preloadState.episodeIndex === snapshot.episodeIndex + 1 &&
+        preloadState.iframe &&
+        preloadState.iframe.isConnected
+      ) {
+        const pre = preloadState;
+        preloadState = null;
 
-      const oldIframe = getActiveIframe();
-      const newIframe = pre.iframe;
-      const nextEpLabel = pre.episodeLabel || `Episode ${pre.episodeIndex + 1}`;
-      const descTitle = pre.descriptor?.title || currentDescriptor?.title || snapshot.title || '';
-      const seasonPrefix = pre.descriptor?.season ? `S${pre.descriptor.season} · ` : '';
+        const oldIframe = getActiveIframe();
+        const newIframe = pre.iframe;
+        const nextEpLabel = pre.episodeLabel || `Episode ${pre.episodeIndex + 1}`;
+        const descTitle = pre.descriptor?.title || currentDescriptor?.title || snapshot.title || '';
+        const seasonPrefix = pre.descriptor?.season ? `S${pre.descriptor.season} · ` : '';
 
-      currentDescriptor = pre.descriptor || currentDescriptor;
-      currentTimestamps = pre.timestamps || null;
-      activeFrameId = pre.frameId;
+        currentDescriptor = pre.descriptor || currentDescriptor;
+        currentTimestamps = pre.timestamps || null;
+        activeFrameId = pre.frameId;
+        activeIframeEl = newIframe;
+        pendingAutoTransition = false;
+        suppressStateChangeUntil = Date.now() + 1800;
 
-      // 1. Start playback FIRST (synchronously, zero await before unmute+play!)
-      sendToIframe(newIframe, 'ACTIVATE_PRELOADED', {
-        episodeIndex: pre.episodeIndex,
-        settings,
-        timestamps: currentTimestamps,
-        descriptor: currentDescriptor,
-        playerPrefs,
-        hasThemeFp: currentHasThemeFp,
-        hasNextEpisode: pre.episodeIndex + 1 < (snapshot?.totalEpisodes || 0),
-        hasNextSeason: Boolean(settings?.autoNextSeason && snapshot?.nextSeason?.url),
-        hostIsFullscreen: isHostFullscreen()
-      });
+        // Update snapshot BEFORE SYNC_UI_AFTER_SWAP so updateNavBoundaries's STATE_CHANGED never wipes timestamps!
+        snapshot = {
+          ...snapshot,
+          episodeIndex: pre.episodeIndex,
+          playerIndex: pre.playerIndex,
+          episodeLabel: nextEpLabel,
+          hasNextEpisode: pre.episodeIndex + 1 < (snapshot.totalEpisodes || 0),
+          iframeSrc: pre.url || snapshot.iframeSrc
+        };
 
-      // 2. Swap visibility in-place WITHOUT moving newIframe in DOM (zero reload, keeps fullscreen!)
-      if (oldIframe && oldIframe !== newIframe && oldIframe.parentNode) {
-        oldIframe.remove();
-      }
-      newIframe.classList.remove('as-preload-frame');
-      newIframe.id = 'playerDF';
-      newIframe.name = '';
-      newIframe.style.cssText = 'display:block;width:100%;aspect-ratio:16/9;min-height:200px;border:0';
+        // 1. Start playback FIRST (synchronously, zero await before unmute+play!)
+        sendToIframe(newIframe, 'ACTIVATE_PRELOADED', {
+          episodeIndex: pre.episodeIndex,
+          preloadTargetStart: pre.preloadTargetStart,
+          autoTransitioned: true,
+          settings,
+          timestamps: currentTimestamps,
+          descriptor: currentDescriptor,
+          playerPrefs,
+          hasThemeFp: currentHasThemeFp,
+          hasNextEpisode: snapshot.hasNextEpisode,
+          hasNextSeason: Boolean(settings?.autoNextSeason && snapshot?.nextSeason?.url),
+          hostIsFullscreen: isHostFullscreen()
+        });
 
-      // 3. Clear, unmistakable episode transition banner (works in normal & fullscreen!)
-      const skipNote = pre.preloadTargetStart > 5
-        ? `Début direct à ${formatTime(pre.preloadTargetStart)} (générique / résumé passé)`
-        : '';
-      showNextEpisodeBanner(`${descTitle ? descTitle + ' — ' : ''}${seasonPrefix}${nextEpLabel}`, skipNote);
+        // 2. Swap visibility in-place WITHOUT moving newIframe in DOM (zero reload, keeps fullscreen!)
+        if (oldIframe && oldIframe !== newIframe && oldIframe.parentNode) {
+          oldIframe.remove();
+        }
+        newIframe.classList.remove('as-preload-frame');
+        newIframe.id = 'playerDF';
+        newIframe.name = '';
+        newIframe.style.cssText = 'display:block;width:100%;aspect-ratio:16/9;min-height:200px;border:0';
 
-      // 4. Sync Anime-Sama selects, localStorage, grid & history asynchronously right after playback started
-      const syncRes = await callMain('SYNC_UI_AFTER_SWAP', {
-        episodeIndex: pre.episodeIndex,
-        playerIndex: pre.playerIndex
-      });
-      if (syncRes?.snapshot?.ready) {
-        snapshot = syncRes.snapshot;
-      }
-      publishTabStatus();
-      return;
-    }
+        // 3. Clear, unmistakable episode transition banner (works in normal & fullscreen!)
+        const skipNote = pre.ready && pre.preloadTargetStart > 5
+          ? `Début direct à ${formatTime(pre.preloadTargetStart)} (générique / résumé passé)`
+          : 'Lancement…';
+        showNextEpisodeBanner(`${descTitle ? descTitle + ' — ' : ''}${seasonPrefix}${nextEpLabel}`, skipNote);
 
-    // Case B: Next episode exists in current season (preloader not ready) -> show transition banner immediately & advance!
-    if (snapshot.hasNextEpisode) {
-      const nextLabel = snapshot.nextEpisodeLabel || `Episode ${snapshot.episodeIndex + 2}`;
-      const descTitle = currentDescriptor?.title || snapshot.title || '';
-      const seasonPrefix = currentDescriptor?.season ? `S${currentDescriptor.season} · ` : '';
-      showNextEpisodeBanner(`${descTitle ? descTitle + ' — ' : ''}${seasonPrefix}${nextLabel}`, 'Chargement…');
-
-      destroyPreloader();
-      const prefHost = settings?.preservePlayer ? (playerPrefs?.preferredHost || snapshot.playerName) : null;
-      const adv = await callMain('ADVANCE_NORMAL', { preferredHostName: prefHost });
-      if (adv?.ok && adv.snapshot?.ready) {
-        await onEpisodeContextChanged(adv.snapshot);
+        // 4. Sync Anime-Sama selects, localStorage, grid & history asynchronously right after playback started
+        const syncRes = await callMain('SYNC_UI_AFTER_SWAP', {
+          episodeIndex: pre.episodeIndex,
+          playerIndex: pre.playerIndex
+        });
+        if (syncRes?.snapshot?.ready) {
+          snapshot = syncRes.snapshot;
+        }
+        publishTabStatus();
         return;
       }
-    }
 
-    // Case C: End of season -> navigate to next season preserving language!
-    if (settings?.autoNextSeason && snapshot?.nextSeason?.url) {
-      destroyPreloader();
-      let targetUrl = snapshot.nextSeason.url;
-      // Ensure language segment matches current page language (vostfr / vf)
-      const langMatch = location.pathname.match(/\/(vostfr|vf|vf1|vf2|va|vkr|vcn)\/?$/i);
-      if (langMatch) {
-        const curLang = langMatch[1].toLowerCase();
-        targetUrl = targetUrl.replace(/\/(vostfr|vf|vf1|vf2|va|vkr|vcn)\/?$/i, `/${curLang}/`);
+      // Case B: Next episode exists in current season (preloader not ready) -> disarm old iframe & advance cleanly!
+      if (snapshot.hasNextEpisode) {
+        const nextLabel = snapshot.nextEpisodeLabel || `Episode ${snapshot.episodeIndex + 2}`;
+        const descTitle = currentDescriptor?.title || snapshot.title || '';
+        const seasonPrefix = currentDescriptor?.season ? `S${currentDescriptor.season} · ` : '';
+        showNextEpisodeBanner(`${descTitle ? descTitle + ' — ' : ''}${seasonPrefix}${nextLabel}`, 'Chargement…');
+
+        // Immediately disarm outgoing Episode N iframe so Ep N+1 timestamps can NEVER fire on Ep N's timeline!
+        const outgoingIframe = getActiveIframe();
+        if (outgoingIframe) {
+          sendToIframe(outgoingIframe, 'UPDATE_TIMESTAMPS', {
+            episodeIndex: snapshot.episodeIndex,
+            timestamps: null
+          });
+        }
+        activeIframeEl = null;
+        currentTimestamps = null;
+        currentDescriptor = null;
+        pendingAutoTransition = true;
+
+        destroyPreloader();
+        const prefHost = settings?.preservePlayer ? (playerPrefs?.preferredHost || snapshot.playerName) : null;
+        const adv = await callMain('ADVANCE_NORMAL', { preferredHostName: prefHost });
+        if (adv?.ok && adv.snapshot?.ready) {
+          await onEpisodeContextChanged(adv.snapshot);
+          return;
+        }
       }
-      if (isHostFullscreen()) {
-        try {
-          sessionStorage.setItem('as_want_fs', '1');
-        } catch {}
+
+      // Case C: End of season -> navigate to next season preserving language!
+      if (settings?.autoNextSeason && snapshot?.nextSeason?.url) {
+        destroyPreloader();
+        let targetUrl = snapshot.nextSeason.url;
+        // Ensure language segment matches current page language (vostfr / vf)
+        const langMatch = location.pathname.match(/\/(vostfr|vf|vf1|vf2|va|vkr|vcn)\/?$/i);
+        if (langMatch) {
+          const curLang = langMatch[1].toLowerCase();
+          targetUrl = targetUrl.replace(/\/(vostfr|vf|vf1|vf2|va|vkr|vcn)\/?$/i, `/${curLang}/`);
+        }
+        if (isHostFullscreen()) {
+          try {
+            sessionStorage.setItem('as_want_fs', '1');
+          } catch {}
+        }
+        location.href = targetUrl;
       }
-      location.href = targetUrl;
+    } finally {
+      setTimeout(() => {
+        advanceInProgress = false;
+      }, 800);
     }
   }
 
@@ -599,7 +646,7 @@
       currentTimestamps = resp.fused;
       currentSeasonOffset = resp.seasonOffsetSec || 0;
       if (resp.hasThemeFp) currentHasThemeFp = resp.hasThemeFp;
-      sendToIframe(getActiveIframe(), 'UPDATE_TIMESTAMPS', {
+      sendToActiveIframe('UPDATE_TIMESTAMPS', {
         episodeIndex: targetEpIdx,
         descriptor: currentDescriptor,
         timestamps: currentTimestamps,
@@ -636,7 +683,7 @@
     // Re-check snapshot didn't change again while awaiting timestamps
     if (!snapshot || snapshot.episodeIndex !== newSnap.episodeIndex) return;
 
-    sendToIframe(getActiveIframe(), 'INIT_CONFIG', {
+    sendToActiveIframe('INIT_CONFIG', {
       episodeIndex: snapshot.episodeIndex,
       settings,
       timestamps: currentTimestamps,
@@ -673,6 +720,10 @@
         }
         await onEpisodeContextChanged(snap);
       } else if (ev.data.event === 'STATE_CHANGED' && ev.data.payload?.ready) {
+        if (Date.now() < suppressStateChangeUntil && ev.data.payload.episodeIndex === snapshot?.episodeIndex) {
+          snapshot = ev.data.payload;
+          return;
+        }
         await onEpisodeContextChanged(ev.data.payload);
       }
     }
@@ -694,6 +745,7 @@
       if (event === 'IFRAME_HELLO') {
         preloadState.frameId = frameId;
         sendToIframe(preloadState.iframe, 'INIT_CONFIG', {
+          episodeIndex: preloadState.episodeIndex,
           settings,
           timestamps: preloadState.timestamps,
           descriptor: preloadState.descriptor,
@@ -714,6 +766,9 @@
     switch (event) {
       case 'IFRAME_HELLO': {
         activeFrameId = frameId;
+        activeIframeEl = activeIframe;
+        const wasAutoTransitioned = pendingAutoTransition;
+        pendingAutoTransition = false;
         // Always fetch a fresh snapshot so async setCorrectEpisode() / grid clicks are never missed!
         const freshSnap = await callMain('GET_SNAPSHOT');
         if (freshSnap?.ready) {
@@ -724,12 +779,27 @@
             !currentTimestamps;
           if (mismatch) {
             await onEpisodeContextChanged(freshSnap);
+            if (wasAutoTransitioned) {
+              sendToActiveIframe('INIT_CONFIG', {
+                episodeIndex: snapshot?.episodeIndex,
+                autoTransitioned: true,
+                settings,
+                timestamps: currentTimestamps,
+                descriptor: currentDescriptor,
+                playerPrefs,
+                hasThemeFp: currentHasThemeFp,
+                hasNextEpisode: Boolean(snapshot?.hasNextEpisode),
+                hasNextSeason: Boolean(settings?.autoNextSeason && snapshot?.nextSeason?.url),
+                hostIsFullscreen: isHostFullscreen()
+              });
+            }
             break;
           }
           snapshot = freshSnap;
         }
         sendToIframe(activeIframe, 'INIT_CONFIG', {
           episodeIndex: snapshot?.episodeIndex,
+          autoTransitioned: wasAutoTransitioned,
           settings,
           timestamps: currentTimestamps,
           descriptor: currentDescriptor,
@@ -835,6 +905,15 @@
       case 'MATCH_RECAP_FP': {
         const res = await sendRuntime({ type: MSG.MATCH_RECAP_FP, payload });
         sendToIframe(activeIframe, 'RECAP_FP_MATCH_RESULT', { match: res?.match || null });
+        break;
+      }
+
+      case 'MATCH_INTERMISSION_RECAP': {
+        const res = await sendRuntime({ type: MSG.MATCH_INTERMISSION_RECAP, payload });
+        sendToIframe(activeIframe, 'INTERMISSION_RECAP_MATCH_RESULT', {
+          index: payload?.index,
+          match: res?.match || null
+        });
         break;
       }
 
