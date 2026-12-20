@@ -56,6 +56,8 @@
   let hudRoot = null;
   let toastEl = null;
   let promptEl = null;
+  let nextBannerEl = null;
+  let nextBannerTimer = null;
   let cornerFsBtn = null;
   let statusChipEl = null;
   let mouseIdleTimer = null;
@@ -156,6 +158,14 @@
       container.appendChild(hudRoot);
     }
 
+    if (!nextBannerEl || !nextBannerEl.isConnected) {
+      nextBannerEl = document.createElement('div');
+      nextBannerEl.id = 'asNextBanner';
+      nextBannerEl.className = 'as-next-banner';
+      nextBannerEl.hidden = true;
+      container.appendChild(nextBannerEl);
+    }
+
     if (!cornerFsBtn || !cornerFsBtn.isConnected) {
       cornerFsBtn = document.createElement('button');
       cornerFsBtn.type = 'button';
@@ -242,6 +252,39 @@
       type: MSG.UPDATE_TAB_STATUS,
       status: buildTabStatusPayload()
     });
+  }
+
+  function showNextEpisodeBanner(titleText, subText = '') {
+    ensureHud();
+    if (!nextBannerEl) return;
+    nextBannerEl.innerHTML = '';
+    const kicker = document.createElement('div');
+    kicker.className = 'as-next-kicker';
+    kicker.textContent = 'ÉPISODE SUIVANT';
+
+    const title = document.createElement('div');
+    title.className = 'as-next-title';
+    title.textContent = titleText;
+
+    nextBannerEl.appendChild(kicker);
+    nextBannerEl.appendChild(title);
+
+    if (subText) {
+      const sub = document.createElement('div');
+      sub.className = 'as-next-sub';
+      sub.textContent = subText;
+      nextBannerEl.appendChild(sub);
+    }
+
+    nextBannerEl.hidden = false;
+    nextBannerEl.classList.remove('is-hiding');
+    if (nextBannerTimer) clearTimeout(nextBannerTimer);
+    nextBannerTimer = setTimeout(() => {
+      nextBannerEl.classList.add('is-hiding');
+      setTimeout(() => {
+        if (nextBannerEl) nextBannerEl.hidden = true;
+      }, 260);
+    }, 3200);
   }
 
   function showUndoToast(label, undoInfo) {
@@ -375,15 +418,22 @@
     const nextTimestamps = tsResp?.ok ? tsResp.fused : null;
     const nextDescriptor = tsResp?.ok ? tsResp.descriptor : null;
 
-    // Determine optimal pre-seek start for the preloaded next episode (skip known t=0 recap/OP!)
+    // Determine optimal pre-seek start for preloaded next episode (skips t=0 recap + OP + post-OP recap!)
     let preloadTargetStart = 0;
+    const postOpEnd =
+      nextTimestamps?.postOpRecap && settings.skipRecap === 'auto'
+        ? nextTimestamps.postOpRecap.end + 0.1
+        : nextTimestamps?.opening
+          ? nextTimestamps.opening.end + (settings.openingEndMargin || 0.15)
+          : 0;
+
     if (nextTimestamps?.recap && settings.skipRecap === 'auto' && nextTimestamps.recap.start <= 5) {
       preloadTargetStart =
         nextTimestamps.recap.mergesIntoOp && settings.skipOpening === 'auto' && nextTimestamps.opening
-          ? nextTimestamps.opening.end + (settings.openingEndMargin || 0.15)
+          ? postOpEnd
           : nextTimestamps.recap.end;
     } else if (nextTimestamps?.opening && settings.skipOpening === 'auto' && nextTimestamps.opening.start <= 5) {
-      preloadTargetStart = nextTimestamps.opening.end + (settings.openingEndMargin || 0.15);
+      preloadTargetStart = postOpEnd;
     }
 
     const container = getPlayerContainer();
@@ -419,7 +469,7 @@
     if (!snapshot) return;
     hideSkipPrompt();
 
-    // Case A: Next episode exists in current season AND warm preloader is ready -> ATOMIC INSTANT SWAP!
+    // Case A: Next episode exists in current season AND warm preloader is ready -> ZERO-DELAY ATOMIC SWAP!
     if (
       snapshot.hasNextEpisode &&
       preloadState &&
@@ -432,9 +482,28 @@
 
       const oldIframe = getActiveIframe();
       const newIframe = pre.iframe;
+      const nextEpLabel = pre.episodeLabel || `Episode ${pre.episodeIndex + 1}`;
+      const descTitle = pre.descriptor?.title || currentDescriptor?.title || snapshot.title || '';
+      const seasonPrefix = pre.descriptor?.season ? `S${pre.descriptor.season} · ` : '';
 
-      // CRITICAL: Never call replaceWith/insertBefore on newIframe — moving an <iframe>
-      // in the DOM reloads it in Chromium! Remove oldIframe in-place while newIframe stays mounted.
+      currentDescriptor = pre.descriptor || currentDescriptor;
+      currentTimestamps = pre.timestamps || null;
+      activeFrameId = pre.frameId;
+
+      // 1. Start playback FIRST (synchronously, zero await before unmute+play!)
+      sendToIframe(newIframe, 'ACTIVATE_PRELOADED', {
+        episodeIndex: pre.episodeIndex,
+        settings,
+        timestamps: currentTimestamps,
+        descriptor: currentDescriptor,
+        playerPrefs,
+        hasThemeFp: currentHasThemeFp,
+        hasNextEpisode: pre.episodeIndex + 1 < (snapshot?.totalEpisodes || 0),
+        hasNextSeason: Boolean(settings?.autoNextSeason && snapshot?.nextSeason?.url),
+        hostIsFullscreen: isHostFullscreen()
+      });
+
+      // 2. Swap visibility in-place WITHOUT moving newIframe in DOM (zero reload, keeps fullscreen!)
       if (oldIframe && oldIframe !== newIframe && oldIframe.parentNode) {
         oldIframe.remove();
       }
@@ -443,38 +512,31 @@
       newIframe.name = '';
       newIframe.style.cssText = 'display:block;width:100%;aspect-ratio:16/9;min-height:200px;border:0';
 
-      // Sync Anime-Sama's selects, localStorage, grid, and history without reloading #playerDF
+      // 3. Clear, unmistakable episode transition banner (works in normal & fullscreen!)
+      const skipNote = pre.preloadTargetStart > 5
+        ? `Début direct à ${formatTime(pre.preloadTargetStart)} (générique / résumé passé)`
+        : '';
+      showNextEpisodeBanner(`${descTitle ? descTitle + ' — ' : ''}${seasonPrefix}${nextEpLabel}`, skipNote);
+
+      // 4. Sync Anime-Sama selects, localStorage, grid & history asynchronously right after playback started
       const syncRes = await callMain('SYNC_UI_AFTER_SWAP', {
         episodeIndex: pre.episodeIndex,
         playerIndex: pre.playerIndex
       });
-
       if (syncRes?.snapshot?.ready) {
         snapshot = syncRes.snapshot;
       }
-      currentDescriptor = pre.descriptor || currentDescriptor;
-      currentTimestamps = pre.timestamps || null;
-      activeFrameId = pre.frameId;
-
-      // Activate playback with restored volume, quality, and fresh guards
-      sendToIframe(newIframe, 'ACTIVATE_PRELOADED', {
-        settings,
-        timestamps: currentTimestamps,
-        descriptor: currentDescriptor,
-        playerPrefs,
-        hasThemeFp: currentHasThemeFp,
-        hasNextEpisode: Boolean(snapshot?.hasNextEpisode),
-        hasNextSeason: Boolean(settings?.autoNextSeason && snapshot?.nextSeason?.url),
-        hostIsFullscreen: isHostFullscreen()
-      });
-
-      showUndoToast(`Épisode suivant · ${snapshot?.episodeLabel || pre.episodeLabel}`, null);
       publishTabStatus();
       return;
     }
 
-    // Case B: Next episode exists in current season (preloader not ready) -> standard swap inside fullscreen container
+    // Case B: Next episode exists in current season (preloader not ready) -> show transition banner immediately & advance!
     if (snapshot.hasNextEpisode) {
+      const nextLabel = snapshot.nextEpisodeLabel || `Episode ${snapshot.episodeIndex + 2}`;
+      const descTitle = currentDescriptor?.title || snapshot.title || '';
+      const seasonPrefix = currentDescriptor?.season ? `S${currentDescriptor.season} · ` : '';
+      showNextEpisodeBanner(`${descTitle ? descTitle + ' — ' : ''}${seasonPrefix}${nextLabel}`, 'Chargement…');
+
       destroyPreloader();
       const prefHost = settings?.preservePlayer ? (playerPrefs?.preferredHost || snapshot.playerName) : null;
       const adv = await callMain('ADVANCE_NORMAL', { preferredHostName: prefHost });

@@ -41,7 +41,7 @@ function isValidRecap(seg, op, duration) {
 
 /**
  * Parse Anime-Skip chapter timeline into structured segments, removing leading
- * streaming-service branding offset when the local video lacks branding.
+ * explicit OR implicit streaming-service branding offset when local video lacks branding.
  */
 export function parseAnimeSkipTimeline(episode, actualDuration) {
   if (!episode || !Array.isArray(episode.timestamps) || episode.timestamps.length === 0) {
@@ -67,22 +67,30 @@ export function parseAnimeSkipTimeline(episode, actualDuration) {
     };
   });
 
-  // Detect leading Branding (e.g. Crunchyroll/Funimation 6-12s intro card absent on Anime-Sama)
+  // Detect explicit leading Branding (0..8.6s) OR implicit leading gap (first chapter starts at 4..16s, e.g. MHA S2E11)
   let brandingOffset = 0;
   const first = rawChapters[0];
-  if (
-    first &&
-    first.type === 'Branding' &&
-    first.start <= 1.5 &&
-    first.end >= 3 &&
-    first.end <= 16
-  ) {
-    const diffRaw = Math.abs(baseDuration - actualDuration);
-    const diffShifted = Math.abs((baseDuration - first.end) - actualDuration);
-    if (diffShifted + 1.5 < diffRaw) {
-      brandingOffset = first.end;
+  if (first) {
+    const isExplicitBranding =
+      first.type === 'Branding' && first.start <= 1.5 && first.end >= 3 && first.end <= 16;
+    const candidateOffset = isExplicitBranding
+      ? first.end
+      : first.start >= 4 && first.start <= 16
+        ? first.start
+        : 0;
+
+    if (candidateOffset > 0) {
+      const diffRaw = Math.abs(baseDuration - actualDuration);
+      const diffShifted = Math.abs((baseDuration - candidateOffset) - actualDuration);
+      const margin = isExplicitBranding ? 0 : 1.5;
+      if (diffShifted + margin < diffRaw) {
+        brandingOffset = candidateOffset;
+      }
     }
   }
+
+  const adjustedDuration = baseDuration - brandingOffset;
+  const durationDiff = Math.abs(adjustedDuration - actualDuration);
 
   const chapters = rawChapters
     .map((c) => ({
@@ -92,7 +100,8 @@ export function parseAnimeSkipTimeline(episode, actualDuration) {
     }))
     .filter((c) => c.end > c.start);
 
-  const introChap = chapters.find((c) => /intro/i.test(c.type));
+  const introIdx = chapters.findIndex((c) => /intro/i.test(c.type));
+  const introChap = introIdx >= 0 ? chapters[introIdx] : null;
   const creditsIndex = chapters.findIndex(
     (c) => /credits/i.test(c.type) && c.start >= actualDuration * SANITY.ED_MIN_START_RATIO
   );
@@ -105,6 +114,47 @@ export function parseAnimeSkipTimeline(episode, actualDuration) {
       c.start <= SANITY.RECAP_MAX_START &&
       (!introChap || c.start < introChap.start)
   );
+
+  // Post-opening Recap chain: Intro -> Recap [-> Title Card (<=10s) -> Recap] -> Canon!
+  // Handles MHA episodes like S2E9 (Recap 1:57..2:45 -> Title Card 2:45..2:49 -> Recap 2:49..3:05 -> Canon 3:05)
+  let postOpRecap = null;
+  if (introChap && introIdx >= 0) {
+    let cursorEnd = null;
+    let sawRecap = false;
+    let includesTitleCard = false;
+
+    for (let i = introIdx + 1; i < Math.min(chapters.length, introIdx + 6); i++) {
+      const ch = chapters[i];
+      if (ch.type === 'Recap') {
+        // Must follow immediately after Intro or previous Recap/Title Card
+        const prevEnd = cursorEnd ?? introChap.end;
+        if (ch.start - prevEnd > 4) break;
+        sawRecap = true;
+        cursorEnd = ch.end;
+      } else if (ch.type === 'Title Card' && ch.end - ch.start <= 10) {
+        // Include a short Title Card only if we already saw a post-OP Recap or the very next chapter is a Recap
+        const nextCh = chapters[i + 1];
+        const prevEnd = cursorEnd ?? introChap.end;
+        if ((sawRecap || (nextCh && nextCh.type === 'Recap')) && ch.start - prevEnd <= 4) {
+          includesTitleCard = true;
+          cursorEnd = ch.end;
+        } else {
+          break;
+        }
+      } else {
+        break;
+      }
+    }
+
+    if (sawRecap && cursorEnd && cursorEnd - introChap.end >= 6 && cursorEnd - introChap.end <= 240) {
+      postOpRecap = {
+        start: introChap.end,
+        end: round2(cursorEnd),
+        includesTitleCard,
+        source: 'anime-skip'
+      };
+    }
+  }
 
   // Post-credits canon & preview after credits
   let postCreditsChap = null;
@@ -132,22 +182,31 @@ export function parseAnimeSkipTimeline(episode, actualDuration) {
     )
     .map((c) => ({ start: c.start, end: c.end, source: 'anime-skip' }));
 
+  // Rich chapter-complete timeline indicator: >= 5 chapters with Intro + Credits matching real video length (<= 6s diff)
+  const isRichVerified = Boolean(
+    chapters.length >= 5 &&
+    introChap &&
+    creditsChap &&
+    durationDiff <= 6.5
+  );
+
   return {
     brandingOffset,
     baseDuration,
+    adjustedDuration,
+    durationDiff,
+    isRichVerified,
     chapters,
-    intro: introChap ? { start: introChap.start, end: introChap.end, source: 'anime-skip', epLen: baseDuration - brandingOffset } : null,
+    intro: introChap ? { start: introChap.start, end: introChap.end, source: 'anime-skip', epLen: adjustedDuration } : null,
     recap: recapChap ? { start: recapChap.start, end: recapChap.end, source: 'anime-skip' } : null,
+    postOpRecap,
     intermissions,
-    credits: creditsChap ? { start: creditsChap.start, end: creditsChap.end, source: 'anime-skip', epLen: baseDuration - brandingOffset } : null,
+    credits: creditsChap ? { start: creditsChap.start, end: creditsChap.end, source: 'anime-skip', epLen: adjustedDuration } : null,
     postCredits: postCreditsChap ? { start: postCreditsChap.start, end: postCreditsChap.end, source: 'anime-skip', explicit: true } : null,
     preview: previewChap ? { start: previewChap.start, end: previewChap.end, source: 'anime-skip' } : null
   };
 }
 
-/**
- * Extract normalized candidate intervals from IntroDB response.
- */
 function parseIntroDb(data) {
   if (!data || typeof data !== 'object') return {};
   const toSeg = (obj) => {
@@ -170,9 +229,6 @@ function parseIntroDb(data) {
   };
 }
 
-/**
- * Extract normalized candidate intervals from AniSkip v2 results array.
- */
 function parseAniSkip(results) {
   if (!Array.isArray(results)) return {};
   const out = { op: null, ed: null, recap: null };
@@ -203,17 +259,18 @@ function closeMatch(a, b, tolSec = 4.5) {
 function shiftSeg(seg, delta, duration) {
   if (!seg) return null;
   const s = Math.max(0, Math.min(duration, round2(seg.start + delta)));
-  const e = Math.max(s, Math.min(duration, round2(seg.end + delta)));
+  const e = seg.end == null ? null : Math.max(s, Math.min(duration, round2(seg.end + delta)));
   return { ...seg, start: s, end: e };
 }
 
 /**
  * Multi-source deterministic timestamp fusion with:
- * - Strict sanity filtering (rejects bogus/corrupted community submissions)
- * - Cross-source consensus & tie-breaking
- * - Anchor-offset alignment for Anime-Skip chapters
+ * - Rich duration-verified Anime-Skip chapter timeline priority (avoids IntroDB/AniSkip duplicated shift errors on MHA S2!)
+ * - Sub-second IntroDB refinement when IntroDB agrees with Anime-Skip
+ * - Post-opening Recap chain detection (Intro -> Recap [-> Title Card -> Recap] -> Canon)
+ * - Mid-episode Intermission ("Transition") detection
  * - Post-credits scene protection (explicit + remaining-time heuristic)
- * - Seamless Recap + OP merge detection
+ * - Seamless Start Recap + OP + Post-OP Recap merge
  */
 export function fuseTimestamps({
   introDb = null,
@@ -240,13 +297,38 @@ export function fuseTimestamps({
   };
 
   // --- 1. Fuse Opening (OP) ---
+  // Note: IntroDB often mirrors AniSkip, so IntroDB===AniSkip is NOT independent consensus when a
+  // hand-segmented, duration-verified Anime-Skip chapter timeline (e.g. MHA S2E2/S2E9/S2E11) disagrees!
   let opening = null;
-  if (opCandidates.introdb && opCandidates.aniskip && closeMatch(opCandidates.introdb, opCandidates.aniskip, 4.5)) {
+  if (opCandidates.animeskip && asTimeline.isRichVerified) {
+    if (opCandidates.introdb && closeMatch(opCandidates.introdb, opCandidates.animeskip, 5)) {
+      opening = {
+        start: opCandidates.introdb.start,
+        end: opCandidates.introdb.end,
+        source: 'consensus(introdb+anime-skip)',
+        confidence: 0.99
+      };
+    } else if (opCandidates.aniskip && closeMatch(opCandidates.aniskip, opCandidates.animeskip, 5)) {
+      opening = {
+        start: opCandidates.aniskip.start,
+        end: opCandidates.aniskip.end,
+        source: 'consensus(aniskip+anime-skip)',
+        confidence: 0.97
+      };
+    } else {
+      opening = {
+        start: opCandidates.animeskip.start,
+        end: opCandidates.animeskip.end,
+        source: 'anime-skip(verified)',
+        confidence: 0.94
+      };
+    }
+  } else if (opCandidates.introdb && opCandidates.aniskip && closeMatch(opCandidates.introdb, opCandidates.aniskip, 4.5)) {
     opening = {
       start: opCandidates.introdb.start,
       end: opCandidates.introdb.end,
       source: 'consensus(introdb+aniskip)',
-      confidence: 0.98
+      confidence: 0.96
     };
   } else if (opCandidates.introdb && opCandidates.animeskip && closeMatch(opCandidates.introdb, opCandidates.animeskip, 6)) {
     opening = {
@@ -256,7 +338,6 @@ export function fuseTimestamps({
       confidence: 0.95
     };
   } else if (opCandidates.aniskip && opCandidates.animeskip && closeMatch(opCandidates.aniskip, opCandidates.animeskip, 16)) {
-    // AniSkip and Anime-Skip agree (e.g., when IntroDB has a shifted/recap-ep numbering mismatch)
     const aniskipLenDiff = opCandidates.aniskip.epLen ? Math.abs(opCandidates.aniskip.epLen - duration) : 99;
     const asLenDiff = opCandidates.animeskip.epLen ? Math.abs(opCandidates.animeskip.epLen - duration) : 99;
     const picked = asLenDiff + 2 < aniskipLenDiff ? opCandidates.animeskip : opCandidates.aniskip;
@@ -300,6 +381,7 @@ export function fuseTimestamps({
   const alignedAs = asTimeline
     ? {
         recap: shiftSeg(asTimeline.recap, anchorDelta, duration),
+        postOpRecap: shiftSeg(asTimeline.postOpRecap, anchorDelta, duration),
         intermissions: (asTimeline.intermissions || [])
           .map((seg) => shiftSeg(seg, anchorDelta, duration))
           .filter((seg) => seg && seg.end - seg.start >= 3),
@@ -324,12 +406,28 @@ export function fuseTimestamps({
       source: 'anime-skip(override)',
       confidence: 0.95
     };
+  } else if (edCandidates.animeskip && asTimeline?.isRichVerified) {
+    if (edCandidates.introdb && closeMatch(edCandidates.introdb, edCandidates.animeskip, 5)) {
+      ending = {
+        start: edCandidates.introdb.start,
+        end: Math.min(duration, edCandidates.introdb.end),
+        source: 'consensus(introdb+anime-skip)',
+        confidence: 0.99
+      };
+    } else {
+      ending = {
+        start: edCandidates.animeskip.start,
+        end: Math.min(duration, edCandidates.animeskip.end),
+        source: 'anime-skip(verified)',
+        confidence: 0.94
+      };
+    }
   } else if (edCandidates.introdb && edCandidates.aniskip && closeMatch(edCandidates.introdb, edCandidates.aniskip, 4.5)) {
     ending = {
       start: edCandidates.introdb.start,
       end: Math.min(duration, edCandidates.introdb.end),
       source: 'consensus(introdb+aniskip)',
-      confidence: 0.98
+      confidence: 0.96
     };
   } else if (edCandidates.introdb && edCandidates.animeskip && closeMatch(edCandidates.introdb, edCandidates.animeskip, 6)) {
     ending = {
@@ -370,12 +468,11 @@ export function fuseTimestamps({
 
   // --- 4. Post-Credits Scene Protection ---
   let postCredits = null;
-  let preview = alignedAs?.preview || null;
+  const preview = alignedAs?.preview || null;
 
   if (ending) {
     const remainingAfterEd = round2(Math.max(0, duration - ending.end));
 
-    // Explicit DB post-credits (IntroDB or Anime-Skip)
     if (idb.postCredits && idb.postCredits.start >= ending.end - 5 && idb.postCredits.end - idb.postCredits.start >= 5) {
       postCredits = {
         start: round2(Math.max(ending.end, idb.postCredits.start)),
@@ -395,11 +492,9 @@ export function fuseTimestamps({
         source: 'anime-skip'
       };
     } else if (remainingAfterEd >= SANITY.POST_CREDITS_MIN_REMAINING || override?.hasPostCredits) {
-      // Heuristic protection: significantly more time remains than a standard 30s preview.
-      // Never cut a potential post-credits scene short -> play through to end!
       postCredits = {
         start: ending.end,
-        end: null, // Unknown exact preview boundary -> let user watch safely to end
+        end: null,
         explicit: false,
         remaining: remainingAfterEd,
         source: 'duration-protection'
@@ -407,31 +502,43 @@ export function fuseTimestamps({
     }
   }
 
-  // --- 5. Fuse Start Recap ---
-  // Season 1 Episode 1 of any series cannot have a "recap of previous episode"
-  // (protects iconic series cold opens like MHA S1E1 against erroneous community recap submissions)
+  // --- 5. Fuse Start Recap & Post-Opening Recap ---
   const isSeriesPremiere = descriptor?.season === 1 && descriptor?.episode === 1;
   const recapIdb = isSeriesPremiere ? null : isValidRecap(idb.recap, opening, duration);
   const recapAs = isSeriesPremiere ? null : alignedAs ? isValidRecap(alignedAs.recap, opening, duration) : null;
   const recapAsk = isSeriesPremiere ? null : isValidRecap(ask.recap, opening, duration);
 
   let recap = null;
-  if (recapIdb) {
-    recap = { start: recapIdb.start, end: recapIdb.end, source: 'introdb', confidence: 0.92 };
+  if (recapAs && asTimeline?.isRichVerified) {
+    recap = { start: recapAs.start <= 2.5 ? 0 : recapAs.start, end: recapAs.end, source: 'anime-skip', confidence: 0.94 };
+  } else if (recapIdb) {
+    recap = { start: recapIdb.start <= 2.5 ? 0 : recapIdb.start, end: recapIdb.end, source: 'introdb', confidence: 0.92 };
   } else if (recapAs) {
-    recap = { start: recapAs.start, end: recapAs.end, source: 'anime-skip', confidence: 0.88 };
+    recap = { start: recapAs.start <= 2.5 ? 0 : recapAs.start, end: recapAs.end, source: 'anime-skip', confidence: 0.88 };
   } else if (recapAsk) {
-    recap = { start: recapAsk.start, end: recapAsk.end, source: 'aniskip', confidence: 0.82 };
+    recap = { start: recapAsk.start <= 2.5 ? 0 : recapAsk.start, end: recapAsk.end, source: 'aniskip', confidence: 0.82 };
   }
 
-  // Check if Recap flows directly into Opening (can be skipped in 1 seamless jump!)
   if (recap && opening && opening.start >= recap.end && opening.start - recap.end <= SANITY.RECAP_OP_MERGE_GAP) {
     recap.mergesIntoOp = true;
   } else if (recap) {
     recap.mergesIntoOp = false;
   }
 
-  // Optional per-season manual offset calibration (0 by default -> exact original timestamps)
+  // Post-opening recap (only if aligned close to chosen opening.end)
+  let postOpRecap = null;
+  if (!isSeriesPremiere && opening && alignedAs?.postOpRecap) {
+    const p = alignedAs.postOpRecap;
+    if (Math.abs(p.start - opening.end) <= 6 && p.end > opening.end + 5 && p.end < duration * 0.45) {
+      postOpRecap = {
+        start: round2(Math.max(opening.end, p.start)),
+        end: p.end,
+        includesTitleCard: Boolean(p.includesTitleCard),
+        source: 'anime-skip'
+      };
+    }
+  }
+
   const manualOffset = Number.isFinite(seasonOffsetSec) && seasonOffsetSec !== 0 ? round2(seasonOffsetSec) : 0;
   const applyOff = (seg) => {
     if (!seg || manualOffset === 0) return seg;
@@ -446,6 +553,7 @@ export function fuseTimestamps({
     duration: round2(duration),
     recap: applyOff(recap),
     opening: applyOff(opening),
+    postOpRecap: applyOff(postOpRecap),
     intermissions,
     ending: applyOff(ending),
     postCredits: applyOff(postCredits),
@@ -454,6 +562,7 @@ export function fuseTimestamps({
       anchorDelta,
       brandingOffset: asTimeline?.brandingOffset || 0,
       seasonOffsetSec: manualOffset,
+      animeSkipVerified: Boolean(asTimeline?.isRichVerified),
       sourcesPresent: [
         introDb ? 'introdb' : null,
         aniSkip ? 'aniskip' : null,

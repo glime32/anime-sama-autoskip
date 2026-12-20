@@ -63,6 +63,8 @@
       recapUndone: false,
       opSkipped: false,
       opUndone: false,
+      postOpRecapSkipped: false,
+      postOpRecapUndone: false,
       intermissionSkipped: new Set(),
       intermissionUndone: new Set(),
       edHandled: false,
@@ -287,7 +289,9 @@
     }
 
     const now = performance.now();
-    if (now - lastTickTs < 200) return;
+    const tQuick = videoEl.currentTime;
+    const edNear = state.timestamps?.ending && Math.abs(tQuick - state.timestamps.ending.start) <= 2.5;
+    if (!edNear && now - lastTickTs < 200) return;
     lastTickTs = now;
 
     const settings = state.settings;
@@ -315,6 +319,9 @@
       }
       if (tsCheck.recap && prevT >= tsCheck.recap.end - 5 && t >= tsCheck.recap.start && t < tsCheck.recap.end - 2) {
         guards.recapUndone = true;
+      }
+      if (tsCheck.postOpRecap && prevT >= tsCheck.postOpRecap.end - 5 && t >= tsCheck.postOpRecap.start - 2 && t < tsCheck.postOpRecap.end - 2) {
+        guards.postOpRecapUndone = true;
       }
       if (tsCheck.ending && prevT >= tsCheck.ending.end - 5 && t >= tsCheck.ending.start - 2 && t < tsCheck.ending.end - 2) {
         guards.edUndone = true;
@@ -344,6 +351,12 @@
       return;
     }
 
+    // Compute the true post-OP canon target (extends past postOpRecap when skipRecap is auto!)
+    const mergePostOpRecap = Boolean(ts.postOpRecap && settings.skipRecap === 'auto');
+    const opSkipTarget = ts.opening
+      ? (mergePostOpRecap ? ts.postOpRecap.end + 0.1 : ts.opening.end + (settings.openingEndMargin || 0.15))
+      : null;
+
     // 1. Trigger Post-OP Native HTTP Cache Prefetch (~22s before OP starts)
     if (
       settings.preloadPostOpening &&
@@ -355,7 +368,7 @@
     ) {
       guards.postOpPrefetched = true;
       postToMain('PREFETCH_HLS_AT', {
-        time: ts.opening.end + (settings.openingEndMargin || 0.15),
+        time: opSkipTarget,
         count: 2
       });
     }
@@ -368,9 +381,7 @@
       t <= ts.recap.start + 8
     ) {
       const mergeOp = Boolean(ts.recap.mergesIntoOp && settings.skipOpening === 'auto' && ts.opening);
-      const target = mergeOp
-        ? ts.opening.end + (settings.openingEndMargin || 0.15)
-        : ts.recap.end;
+      const target = mergeOp ? opSkipTarget : ts.recap.end;
       guards.postRecapPrefetched = true;
       if (mergeOp) guards.postOpPrefetched = true;
       postToMain('PREFETCH_HLS_AT', { time: target, count: 2 });
@@ -400,18 +411,21 @@
     // Avoid firing auto-skips while video is paused at t=0 before user hits Play
     if (videoEl.paused && t < 1.5) return;
 
-    // 3. Start Recap Skip
+    // 3. Start Recap Skip (merges seamlessly with Opening + Post-OP Recap when contiguous!)
     if (ts.recap && settings.skipRecap !== 'off' && !guards.recapSkipped && !guards.recapUndone) {
       if (t >= ts.recap.start && t < ts.recap.end - 2.0) {
         const mergeOp = Boolean(ts.recap.mergesIntoOp && settings.skipOpening === 'auto' && ts.opening);
-        const target = mergeOp
-          ? ts.opening.end + (settings.openingEndMargin || 0.15)
-          : ts.recap.end;
-        const label = mergeOp ? 'Résumé + Opening passés' : 'Résumé passé';
+        const target = mergeOp ? opSkipTarget : ts.recap.end;
+        const label = mergeOp
+          ? (mergePostOpRecap ? 'Résumé + Opening + Résumé passés' : 'Résumé + Opening passés')
+          : 'Résumé passé';
 
         if (settings.skipRecap === 'auto') {
           guards.recapSkipped = true;
-          if (mergeOp) guards.opSkipped = true;
+          if (mergeOp) {
+            guards.opSkipped = true;
+            if (mergePostOpRecap) guards.postOpRecapSkipped = true;
+          }
           executeSeek(target, 'recap', label, t);
           return;
         } else if (guards.activePromptKind !== 'recap') {
@@ -427,24 +441,47 @@
       }
     }
 
-    // 4. Opening (OP) Skip
+    // 4. Opening (OP) Skip (extends past postOpRecap in 1 jump when skipRecap is auto!)
     if (ts.opening && settings.skipOpening !== 'off' && !guards.opSkipped && !guards.opUndone) {
       const opStart = Math.max(0, ts.opening.start - (settings.openingStartMargin || 0.15));
       if (t >= opStart && t < ts.opening.end - 2.5) {
-        const target = ts.opening.end + (settings.openingEndMargin || 0.15);
+        const target = opSkipTarget;
+        const label = mergePostOpRecap ? 'Opening + Résumé passés' : 'Opening passé';
         if (settings.skipOpening === 'auto') {
           guards.opSkipped = true;
-          executeSeek(target, 'opening', 'Opening passé', t);
+          if (mergePostOpRecap) guards.postOpRecapSkipped = true;
+          executeSeek(target, 'opening', label, t);
           return;
         } else if (guards.activePromptKind !== 'opening') {
           guards.activePromptKind = 'opening';
           postToHost('SHOW_SKIP_PROMPT', {
             kind: 'opening',
-            label: "Passer l'opening",
+            label: mergePostOpRecap ? "Passer l'opening + résumé" : "Passer l'opening",
             targetSec: target
           });
         }
       } else if (guards.activePromptKind === 'opening' && (t < opStart - 2 || t >= ts.opening.end - 1)) {
+        clearPromptIfActive();
+      }
+    }
+
+    // 4b. Standalone Post-Opening Recap Skip (when user watched OP manually or entered directly after OP)
+    if (ts.postOpRecap && settings.skipRecap !== 'off' && !guards.postOpRecapSkipped && !guards.postOpRecapUndone) {
+      if (t >= ts.postOpRecap.start - 0.2 && t < ts.postOpRecap.end - 2.0) {
+        const target = ts.postOpRecap.end + 0.1;
+        if (settings.skipRecap === 'auto') {
+          guards.postOpRecapSkipped = true;
+          executeSeek(target, 'post-op-recap', 'Résumé post-opening passé', t);
+          return;
+        } else if (guards.activePromptKind !== 'post-op-recap') {
+          guards.activePromptKind = 'post-op-recap';
+          postToHost('SHOW_SKIP_PROMPT', {
+            kind: 'post-op-recap',
+            label: 'Passer le résumé',
+            targetSec: target
+          });
+        }
+      } else if (guards.activePromptKind === 'post-op-recap' && t >= ts.postOpRecap.end - 1) {
         clearPromptIfActive();
       }
     }
@@ -481,7 +518,7 @@
 
     // 6. Ending (ED) & Post-Credits Scene Protection
     if (ts.ending && settings.skipEnding !== 'off' && !guards.edHandled && !guards.edUndone) {
-      const edStart = Math.max(0, ts.ending.start - (settings.endingStartMargin || 0.25));
+      const edStart = Math.max(0, ts.ending.start - Math.max(0.4, settings.endingStartMargin || 0.4));
       if (t >= edStart && t < ts.ending.end - 2.5) {
         const hasPostCredits = Boolean(ts.postCredits && settings.protectPostCredits);
         const canAdvance = Boolean(settings.autoNextEpisode && (state.hasNextEpisode || state.hasNextSeason));
@@ -816,6 +853,7 @@
         const ct = videoEl ? videoEl.currentTime : 0;
         if (state.timestamps?.recap && ct >= state.timestamps.recap.end - 2) guards.recapSkipped = true;
         if (state.timestamps?.opening && ct >= state.timestamps.opening.end - 2) guards.opSkipped = true;
+        if (state.timestamps?.postOpRecap && ct >= state.timestamps.postOpRecap.end - 2) guards.postOpRecapSkipped = true;
 
         postToMain('PLAY', {});
         if (videoEl) videoEl.play().catch(() => {});
@@ -832,6 +870,7 @@
         const { kind, from, intermissionIndex } = payload || {};
         if (kind === 'recap') guards.recapUndone = true;
         if (kind === 'opening') guards.opUndone = true;
+        if (kind === 'post-op-recap') guards.postOpRecapUndone = true;
         if (kind === 'ending' || kind === 'ending-postcredits') guards.edUndone = true;
         if (kind === 'intermission' && Number.isInteger(intermissionIndex)) {
           guards.intermissionUndone.add(intermissionIndex);

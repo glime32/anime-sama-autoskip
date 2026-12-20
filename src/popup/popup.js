@@ -123,6 +123,7 @@ function renderTabStatus(status) {
 
   if (ts?.recap) addTag(`Résumé ${fmtTime(ts.recap.start)}–${fmtTime(ts.recap.end)}`);
   if (ts?.opening) addTag(`OP ${fmtTime(ts.opening.start)}–${fmtTime(ts.opening.end)}`);
+  if (ts?.postOpRecap) addTag(`Post-OP ${fmtTime(ts.postOpRecap.start)}–${fmtTime(ts.postOpRecap.end)}`);
   if (ts?.intermissions?.length) {
     ts.intermissions.forEach((im) => addTag(`Mid ${fmtTime(im.start)}–${fmtTime(im.end)}`));
   }

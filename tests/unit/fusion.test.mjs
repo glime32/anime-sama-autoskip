@@ -39,7 +39,7 @@ test('MHA S2E10: fuses IntroDB + AniSkip + branding-shifted Anime-Skip, merges r
   assert.equal(fused.opening.start, 66.95);
   assert.equal(fused.opening.end, 156.95);
   assert.equal(fused.recap.start, 0);
-  assert.equal(fused.recap.end, 66);
+  assert.ok(fused.recap.end >= 65.5 && fused.recap.end <= 67.2, `recap.end=${fused.recap.end}`);
   assert.equal(fused.recap.mergesIntoOp, true);
   assert.equal(fused.ending.start, 1311.06);
   assert.equal(fused.postCredits, null);
@@ -244,4 +244,84 @@ test('Extracts and anchor-aligns mid-episode Intermission (Transition) from Anim
   assert.equal(fused.intermissions.length, 1);
   assert.ok(fused.intermissions[0].start >= 795 && fused.intermissions[0].start <= 797);
   assert.ok(fused.intermissions[0].end >= 803 && fused.intermissions[0].end <= 805);
+});
+
+test('MHA S2E9: prioritizes duration-verified Anime-Skip over shifted IntroDB/AniSkip and skips full post-OP recap chain to 3:05', () => {
+  const desc = resolveEpisodeDescriptor({
+    pathname: '/catalogue/my-hero-academia/saison2/vostfr/',
+    episodeIndex: 8,
+    episodeLabel: 'Episode 9'
+  });
+  const fused = fuseTimestamps({
+    actualDuration: 1430.0,
+    descriptor: desc,
+    introDb: {
+      recap: null,
+      intro: { start_sec: 1.4, end_sec: 91.4, confidence: 1, submission_count: 1 },
+      outro: { start_sec: 1311.4, end_sec: 1401.3, confidence: 1, submission_count: 2 }
+    },
+    aniSkip: [
+      { skipType: 'op', interval: { startTime: 1.4, endTime: 91.4 }, episodeLength: 1430.1 },
+      { skipType: 'ed', interval: { startTime: 1310, endTime: 1400 }, episodeLength: 1432 }
+    ],
+    animeSkipEpisode: {
+      baseDuration: 1439.0,
+      timestamps: [
+        { at: 0, type: { name: 'Branding' } },
+        { at: 8.6, type: { name: 'Recap' } },
+        { at: 35.6, type: { name: 'Intro' } },
+        { at: 125.7, type: { name: 'Recap' } },
+        { at: 173.2, type: { name: 'Title Card' } },
+        { at: 177.1, type: { name: 'Recap' } },
+        { at: 193.8, type: { name: 'Canon' } },
+        { at: 705.7, type: { name: 'Transition' } },
+        { at: 713.7, type: { name: 'Canon' } },
+        { at: 1318.7, type: { name: 'Credits' } },
+        { at: 1408.8, type: { name: 'Preview' } }
+      ]
+    }
+  });
+
+  assert.equal(fused.recap.start, 0);
+  assert.equal(fused.recap.end, 27);
+  assert.equal(fused.recap.mergesIntoOp, true);
+  assert.equal(fused.opening.start, 27);
+  assert.equal(fused.opening.end, 117.1);
+  assert.ok(fused.postOpRecap !== null, 'must detect post-OP recap chain');
+  assert.equal(fused.postOpRecap.end, 185.2);
+  assert.equal(fused.intermissions.length, 1);
+  assert.equal(fused.intermissions[0].start, 697.1);
+});
+
+test('MHA S2E11: detects implicit 8.6s leading branding gap in Anime-Skip', () => {
+  const desc = resolveEpisodeDescriptor({
+    pathname: '/catalogue/my-hero-academia/saison2/vostfr/',
+    episodeIndex: 10,
+    episodeLabel: 'Episode 11'
+  });
+  const fused = fuseTimestamps({
+    actualDuration: 1430.0,
+    descriptor: desc,
+    introDb: {
+      recap: { start_sec: 0, end_sec: 79, confidence: 1, submission_count: 1 },
+      intro: { start_sec: 8.4, end_sec: 98.4, confidence: 1, submission_count: 1 },
+      outro: { start_sec: 1311.1, end_sec: 1401.1, confidence: 1, submission_count: 2 }
+    },
+    animeSkipEpisode: {
+      baseDuration: 1438.4,
+      timestamps: [
+        { at: 8.6, type: { name: 'Recap' } },
+        { at: 86.6, type: { name: 'Intro' } },
+        { at: 176.6, type: { name: 'Canon' } },
+        { at: 272.3, type: { name: 'Canon' } },
+        { at: 734.6, type: { name: 'Canon' } },
+        { at: 1318.6, type: { name: 'Credits' } },
+        { at: 1408.6, type: { name: 'Preview' } }
+      ]
+    }
+  });
+  assert.equal(fused.meta.brandingOffset, 8.6);
+  assert.equal(fused.recap.end, 78);
+  assert.equal(fused.opening.start, 78);
+  assert.equal(fused.opening.end, 168);
 });

@@ -219,16 +219,17 @@ async function main() {
     }
 
     // =========================================================================
-    // TEST 1: MHA Saison 2 VOSTFR — Ep 10 -> Ep 11
-    // (Merged Recap+OP skip, Volume save, Ep 11 warm preload, Persistent Fullscreen, Instant ED swap!)
+    // TEST 1: MHA Saison 2 VOSTFR — Ep 9 -> Ep 10
+    // (Exact user episode! Pre-Recap + OP + Post-OP Recap + Title Card skip straight to 3:05,
+    //  Ep 10 warm preload, Persistent Fullscreen, Zero-delay swap + Clear Next-Episode Banner!)
     // =========================================================================
-    console.log('\n=== TEST 1: MHA Saison 2 VOSTFR — Ep 10 -> Ep 11 ===');
-    const t1 = await openSeasonAndSelect('https://anime-sama.tv/catalogue/my-hero-academia/saison2/vostfr/', 9, true);
+    console.log('\n=== TEST 1: MHA Saison 2 VOSTFR — Ep 9 -> Ep 10 (Post-OP Recap + Clear Banner + Swap) ===');
+    const t1 = await openSeasonAndSelect('https://anime-sama.tv/catalogue/my-hero-academia/saison2/vostfr/', 8, true); // Ep 9
     console.log('  Status chip:', t1.chip);
     console.log('  Player:', t1.player.href, `dur=${t1.player.dur.toFixed(1)}s`);
-    assert.ok(t1.chip.includes('Rés') && t1.chip.includes('OP') && t1.chip.includes('ED'), `Missing segments: ${t1.chip}`);
+    assert.ok(t1.chip.includes('OP 0:27') && t1.chip.includes('Mid 11:37') && t1.chip.includes('ED 21:5'), `Expected accurate Anime-Skip S2E9 chip (OP 0:27), got: ${t1.chip}`);
 
-    // Play from t=1.5s with volume=0.42 -> must auto-skip merged Recap + OP straight past 157s!
+    // Play from t=1.5s with volume=0.42 -> must auto-skip Pre-Recap + OP + Post-OP Recap straight to ~185.3s (3:05)!
     await cdp.eval(
       t1.player.sid,
       `(() => {
@@ -241,60 +242,62 @@ async function main() {
     );
 
     const afterRecapOp = await waitFor(
-      () => cdp.eval(t1.player.sid, `(() => { const v = document.querySelector('video'); return v && v.currentTime >= 155 ? v.currentTime : null; })()`),
+      () => cdp.eval(t1.player.sid, `(() => { const v = document.querySelector('video'); return v && v.currentTime >= 183 ? v.currentTime : null; })()`),
       15000,
       250,
-      'Merged Recap+OP auto-skip'
+      'S2E9 full Recap + OP + Post-OP Recap skip straight to ~3:05 (185.3s)'
     );
-    console.log(`  [PASS] Merged Recap + OP skipped to ${afterRecapOp.toFixed(2)}s`);
-    assert.ok(afterRecapOp >= 155 && afterRecapOp <= 172, `Unexpected post-OP time: ${afterRecapOp}`);
+    console.log(`  [PASS] S2E9 skipped Recap + OP + Post-OP Recap straight to ${afterRecapOp.toFixed(2)}s (3:05 true canon!)`);
+    assert.ok(afterRecapOp >= 184 && afterRecapOp <= 198, `Expected true canon ~185.3s, got: ${afterRecapOp}`);
 
     const toastTxt = await cdp.eval(pageSid, `document.querySelector('#asHudRoot .as-toast:not([hidden])')?.textContent || ''`);
     console.log('  [PASS] Undo toast:', toastTxt);
     assert.ok(toastTxt.includes('passé'), `Expected undo toast, got: "${toastTxt}"`);
 
-    // Seek to 1272s (39s before ED at 1311s) -> triggers warm Ep 11 preloader!
+    // Seek to 1272s (39s before ED at 1311s) -> triggers warm Ep 10 preloader!
     await cdp.eval(t1.player.sid, `document.querySelector('video').currentTime = 1272`);
     const preReadyChip = await waitFor(
       () => cdp.eval(pageSid, `(() => { const t = document.getElementById('asStatusChip')?.textContent || ''; return t.includes('Suivant prêt') ? t : null; })()`),
       28000,
       500,
-      'Episode 11 preloader ready'
+      'Episode 10 preloader ready'
     );
-    console.log('  [PASS] Episode 11 warm preloader ready:', preReadyChip);
+    console.log('  [PASS] Episode 10 warm preloader ready:', preReadyChip);
 
-    // Enter Persistent Fullscreen via the new mouse corner button (#asCornerFsBtn)
+    // Enter Persistent Fullscreen via corner mouse button
     await cdp.eval(pageSid, `document.getElementById('asCornerFsBtn')?.click()`, { userGesture: true });
     await sleep(300);
     const fsBefore = await cdp.eval(pageSid, `document.fullscreenElement === document.querySelector('.ct-lecteur')`);
     console.log('  Persistent fullscreen active via corner mouse button before swap:', fsBefore);
 
-    // Seek to ED start (1311.5s) -> instant atomic swap to Episode 11!
+    // Seek to ED start (1310.8s) -> zero-delay swap to Episode 10 + clear Next-Episode banner!
     const swapT0 = Date.now();
-    await cdp.eval(t1.player.sid, `document.querySelector('video').currentTime = 1311.5`);
+    await cdp.eval(t1.player.sid, `document.querySelector('video').currentTime = 1310.8`);
     const swappedIdx = await waitFor(
-      () => cdp.eval(pageSid, `document.getElementById('selectEpisodes')?.selectedIndex === 10 ? 10 : null`),
+      () => cdp.eval(pageSid, `document.getElementById('selectEpisodes')?.selectedIndex === 9 ? 9 : null`),
       10000,
       100,
-      'Instant swap to Ep 11'
+      'Instant swap to Ep 10'
     );
     const swapMs = Date.now() - swapT0;
-    console.log(`  [PASS] Instant transition to Ep 11 (idx=${swappedIdx}) completed in ${swapMs} ms!`);
+    const bannerTxt = await cdp.eval(pageSid, `document.querySelector('#asNextBanner:not([hidden])')?.textContent || ''`);
+    console.log(`  [PASS] Instant transition to Ep 10 (idx=${swappedIdx}) in ${swapMs} ms | Banner: "${bannerTxt}"`);
+    assert.ok(bannerTxt.includes('ÉPISODE SUIVANT') && bannerTxt.includes('Episode 10'), `Expected clear Next Episode banner, got: "${bannerTxt}"`);
 
     const fsAfter = await cdp.eval(pageSid, `document.fullscreenElement === document.querySelector('.ct-lecteur')`);
     console.log('  [PASS] Persistent fullscreen after swap:', fsAfter);
     if (fsBefore) assert.equal(fsAfter, true, 'Fullscreen exited during swap!');
 
     await sleep(900);
-    const ep11 = await getActivePlayer(15000);
-    const ep11State = await cdp.eval(
-      ep11.sid,
+    const ep10 = await getActivePlayer(15000);
+    const ep10State = await cdp.eval(
+      ep10.sid,
       `(() => { const v = document.querySelector('video'); return { ct: Math.round(v.currentTime*10)/10, vol: Math.round(v.volume*100)/100, muted: v.muted, paused: v.paused, rs: v.readyState }; })()`
     );
-    console.log('  [PASS] Ep 11 active player state:', ep11State);
-    assert.ok(Math.abs(ep11State.vol - 0.42) < 0.06, `Expected preserved volume ~0.42, got ${ep11State.vol}`);
-    assert.equal(ep11State.muted, false, 'Preloaded player must unmute on activation');
-    assert.equal(ep11State.paused, false, 'Preloaded player must resume playing immediately without reload!');
+    console.log('  [PASS] Ep 10 active player state:', ep10State);
+    assert.ok(Math.abs(ep10State.vol - 0.42) < 0.06, `Expected preserved volume ~0.42, got ${ep10State.vol}`);
+    assert.equal(ep10State.muted, false, 'Preloaded player must unmute on activation');
+    assert.equal(ep10State.paused, false, 'Preloaded player must resume playing immediately without reload!');
 
     await cdp.eval(pageSid, `if (document.fullscreenElement) document.exitFullscreen().catch(() => {})`);
 
@@ -512,12 +515,14 @@ async function main() {
     console.log(`  [PASS] Mid-episode Intermission skipped to ${afterMid.toFixed(2)}s!`);
     assert.ok(afterMid >= 803 && afterMid <= 812, `Unexpected post-intermission time: ${afterMid}`);
 
-    // Verify corner fullscreen button hides automatically when mouse is idle (> 2s)
+    // Verify corner fullscreen button shows on mousemove (>250ms transition) and hides completely on idle (>2.2s)
     await cdp.eval(pageSid, `document.querySelector('.ct-lecteur')?.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))`);
+    await sleep(300);
     const fsActiveOpacity = await cdp.eval(pageSid, `getComputedStyle(document.getElementById('asCornerFsBtn')).opacity`);
-    await sleep(2400);
+    await sleep(2300);
     const fsIdleOpacity = await cdp.eval(pageSid, `getComputedStyle(document.getElementById('asCornerFsBtn')).opacity`);
     console.log(`  [PASS] Corner fullscreen button opacity: active=${fsActiveOpacity} -> idle=${fsIdleOpacity}`);
+    assert.ok(parseFloat(fsActiveOpacity) > 0.7, `Expected visible button on mousemove, got ${fsActiveOpacity}`);
     assert.equal(fsIdleOpacity, '0', 'Corner fullscreen button MUST hide completely when mouse is idle!');
 
     console.log('\nALL 6 LIVE HELIUM E2E TESTS (INCLUDING CONTINUOUS PLAYBACK, INTERMISSION & IDLE-HIDE FS) PASSED!');
