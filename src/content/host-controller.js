@@ -45,11 +45,12 @@
   let currentSeasonOffset = 0;
   let lastKnownDuration = null;
   let activeFrameId = null;
-  let activeIframeEl = null;
+  let outgoingIframeEl = null;
   let episodeLoadSeq = 0;
   let advanceInProgress = false;
   let suppressStateChangeUntil = 0;
   let pendingAutoTransition = false;
+  let contextInvalidated = false;
 
   // Next-episode warm preloader state
   let preloadState = null;
@@ -104,14 +105,33 @@
     });
   }
 
+  function markContextInvalidated() {
+    if (contextInvalidated) return;
+    contextInvalidated = true;
+    updateStatusChip();
+  }
+
   function sendRuntime(msg) {
     return new Promise((resolve) => {
+      if (contextInvalidated || !chrome.runtime?.id) {
+        markContextInvalidated();
+        resolve(null);
+        return;
+      }
       try {
         chrome.runtime.sendMessage(msg, (resp) => {
-          if (chrome.runtime.lastError) resolve(null);
-          else resolve(resp || null);
+          const errMsg = chrome.runtime.lastError?.message || '';
+          if (errMsg) {
+            if (/context invalidated/i.test(errMsg)) markContextInvalidated();
+            resolve(null);
+          } else {
+            resolve(resp || null);
+          }
         });
-      } catch {
+      } catch (err) {
+        if (/context invalidated/i.test(String(err?.message || err))) {
+          markContextInvalidated();
+        }
         resolve(null);
       }
     });
@@ -218,7 +238,18 @@
     if (!statusChipEl) return;
     const dot = statusChipEl.querySelector('.as-dot');
     const txt = statusChipEl.querySelector('.as-chip-text');
-    if (!settings?.enabled) {
+    if (contextInvalidated) {
+      dot.dataset.state = 'off';
+      txt.innerHTML = '';
+      const reloadBtn = document.createElement('button');
+      reloadBtn.type = 'button';
+      reloadBtn.className = 'as-chip-fs';
+      reloadBtn.textContent = 'AutoSkip mis à jour · Recharger';
+      reloadBtn.addEventListener('click', () => location.reload());
+      txt.appendChild(reloadBtn);
+      return;
+    }
+    if (settings && settings.enabled === false) {
       dot.dataset.state = 'off';
       txt.textContent = 'AutoSkip en pause';
       return;
@@ -472,8 +503,8 @@
 
   function sendToActiveIframe(command, payload = {}) {
     const active = getActiveIframe();
-    if (!active || (activeIframeEl && active !== activeIframeEl)) return;
-    if (!activeIframeEl) return;
+    if (!active) return;
+    if (outgoingIframeEl && active === outgoingIframeEl) return;
     sendToIframe(active, command, payload);
   }
 
@@ -503,7 +534,7 @@
         currentDescriptor = pre.descriptor || currentDescriptor;
         currentTimestamps = pre.timestamps || null;
         activeFrameId = pre.frameId;
-        activeIframeEl = newIframe;
+        outgoingIframeEl = null;
         pendingAutoTransition = false;
         suppressStateChangeUntil = Date.now() + 1800;
 
@@ -556,6 +587,10 @@
           snapshot = syncRes.snapshot;
         }
         publishTabStatus();
+        // If preloader had missed timestamps transiently, fetch them immediately now!
+        if (!currentTimestamps) {
+          loadTimestampsForCurrent(null);
+        }
         return;
       }
 
@@ -574,7 +609,7 @@
             timestamps: null
           });
         }
-        activeIframeEl = null;
+        outgoingIframeEl = outgoingIframe || null;
         currentTimestamps = null;
         currentDescriptor = null;
         pendingAutoTransition = true;
@@ -619,16 +654,22 @@
     const targetEpIdx = snapshot.episodeIndex;
     const targetPathname = snapshot.pathname;
 
-    const resp = await sendRuntime({
-      type: MSG.FETCH_TIMESTAMPS,
-      payload: {
-        pathname: targetPathname,
-        title: snapshot.title,
-        episodeIndex: targetEpIdx,
-        episodeLabel: snapshot.episodeLabel,
-        actualDuration
-      }
-    });
+    let resp = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (contextInvalidated) return;
+      resp = await sendRuntime({
+        type: MSG.FETCH_TIMESTAMPS,
+        payload: {
+          pathname: targetPathname,
+          title: snapshot.title,
+          episodeIndex: targetEpIdx,
+          episodeLabel: snapshot.episodeLabel,
+          actualDuration
+        }
+      });
+      if (resp?.ok || contextInvalidated || seq !== episodeLoadSeq) break;
+      await new Promise((r) => setTimeout(r, attempt === 0 ? 600 : 1500));
+    }
 
     // Guard against stale async responses (e.g. initial Episode 1 finishing after setCorrectEpisode switched to Episode 9!)
     const liveSelectIdx = document.getElementById('selectEpisodes')?.selectedIndex;
@@ -766,7 +807,9 @@
     switch (event) {
       case 'IFRAME_HELLO': {
         activeFrameId = frameId;
-        activeIframeEl = activeIframe;
+        if (outgoingIframeEl && activeIframe !== outgoingIframeEl) {
+          outgoingIframeEl = null;
+        }
         const wasAutoTransitioned = pendingAutoTransition;
         pendingAutoTransition = false;
         // Always fetch a fresh snapshot so async setCorrectEpisode() / grid clicks are never missed!

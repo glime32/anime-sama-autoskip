@@ -52,6 +52,8 @@
   let durationReported = 0;
   let endingGuardUntil = 0;
   let autoDismissResumeUntil = 0;
+  let receivedInitConfig = false;
+  let helloRetryTimer = null;
 
   // Offline audio fingerprint flags (zero live WebAudio!)
   let themeExtractScheduled = false;
@@ -800,6 +802,11 @@
 
     switch (command) {
       case 'INIT_CONFIG': {
+        receivedInitConfig = true;
+        if (helloRetryTimer) {
+          clearInterval(helloRetryTimer);
+          helloRetryTimer = null;
+        }
         const incomingEpIdx = typeof payload?.episodeIndex === 'number' ? payload.episodeIndex : null;
         if (incomingEpIdx !== null && activeEpisodeIndex !== null && incomingEpIdx !== activeEpisodeIndex) {
           guards = resetGuards();
@@ -875,6 +882,11 @@
       }
 
       case 'ACTIVATE_PRELOADED': {
+        receivedInitConfig = true;
+        if (helloRetryTimer) {
+          clearInterval(helloRetryTimer);
+          helloRetryTimer = null;
+        }
         isPreloadFrame = false;
         window.name = '';
         if (preloadAbortTimer) {
@@ -1060,8 +1072,19 @@
   window.addEventListener('pagehide', () => {
     if (mo) mo.disconnect();
     if (preloadAbortTimer) clearTimeout(preloadAbortTimer);
+    if (helloRetryTimer) clearInterval(helloRetryTimer);
   });
 
   findVideo();
   postToHost('IFRAME_HELLO', { href: location.href });
+  // Retry IFRAME_HELLO briefly in case this iframe initialized slightly before host-controller.js registered its listener
+  let helloAttempts = 0;
+  helloRetryTimer = setInterval(() => {
+    if (receivedInitConfig || ++helloAttempts >= 12) {
+      clearInterval(helloRetryTimer);
+      helloRetryTimer = null;
+      return;
+    }
+    postToHost('IFRAME_HELLO', { href: location.href });
+  }, 500);
 })();
