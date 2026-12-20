@@ -1,0 +1,65 @@
+name: Release Signed CRX
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run unit tests
+        run: node --test tests/unit/*.test.mjs
+
+      - name: Pack signed CRX3 & update.xml
+        env:
+          CRX_PRIVATE_KEY: ${{ secrets.CRX_PRIVATE_KEY }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" != v* ]]; then
+            VER=$(node -p "require('./manifest.json').version")
+            TAG="v${VER}"
+          fi
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          node scripts/pack-crx3.mjs --out dist --repo "${GITHUB_REPOSITORY}" --tag "${TAG}"
+
+      - name: Sync update.xml on main branch
+        run: |
+          if ! cmp -s dist/update.xml update.xml; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git fetch origin main
+            git checkout main
+            cp dist/update.xml update.xml
+            git add update.xml
+            git commit -m "chore: update update.xml for ${RELEASE_TAG}" || true
+            git push origin main
+          fi
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" dist/anime-sama-autoskip.crx dist/anime-sama-autoskip.zip dist/update.xml --clobber
+          else
+            gh release create "${RELEASE_TAG}" \
+              dist/anime-sama-autoskip.crx \
+              dist/anime-sama-autoskip.zip \
+              dist/update.xml \
+              --title "Anime-Sama AutoSkip ${RELEASE_TAG}" \
+              --generate-notes
+          fi

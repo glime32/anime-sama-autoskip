@@ -1,6 +1,18 @@
-# Anime-Sama AutoSkip (v1.1.0)
+# Anime-Sama AutoSkip (v1.1.1)
 
 Extension Chrome (Manifest V3) pour Anime-Sama sur Helium Browser / Chromium (Linux CachyOS / KDE Plasma Wayland).
+
+## Installation avec mises à jour automatiques (recommandé)
+
+1. Télécharger `anime-sama-autoskip.crx` depuis la [dernière Release GitHub](https://github.com/glime32/anime-sama-autoskip/releases/latest) (ou utiliser la copie locale `/home/glime/extensions/anime-sama-autoskip.crx`).
+2. Ouvrir `chrome://extensions` dans Helium Browser et activer le **Mode développeur**.
+3. Glisser-déposer `anime-sama-autoskip.crx` sur la page `chrome://extensions` et confirmer l'ajout.
+4. Les futures mises à jour publiées sur GitHub Releases s'installeront ensuite **automatiquement** via `update_url` (`update.xml`).
+
+### Installation en mode dossier local (développement)
+
+1. Ouvrir `chrome://extensions` et activer le **Mode développeur**.
+2. Cliquer sur **Charger l'extension non empaquetée** et sélectionner `/home/glime/extensions/anime-sama-autoskip`.
 
 ## Fonctionnalités
 
