@@ -436,7 +436,54 @@ async function main() {
     assert.notEqual(shiftedChip, t5.chip, 'Chip timestamps must shift immediately when season offset changes');
     await cdp.send('Target.closeTarget', { targetId: popTid });
 
-    console.log('\nALL 5 LIVE HELIUM E2E TESTS (MHA S2/S3 VF/S6/S8 + JJK S2 + AUDIO THEME LEARNING + OFFSET) PASSED!');
+    // =========================================================================
+    // TEST 6: Exact Regression Test — Async Saved Episode 9 Restore (no Ep 1 race) + Vidmoly Anime-Sama Logo Auto-Skip!
+    // =========================================================================
+    console.log('\n=== TEST 6: Saved Episode Restore Race Guard + Vidmoly Anime-Sama Logo Auto-Skip (MHA S1E9) ===');
+    // Seed localStorage exactly as Anime-Sama saves Episode 9 before visiting Saison 1
+    await cdp.eval(pageSid, `(() => {
+      localStorage.setItem('savedEpName/catalogue/my-hero-academia/saison1/vostfr/', JSON.stringify('Episode 9'));
+      localStorage.setItem('savedEpNb/catalogue/my-hero-academia/saison1/vostfr/', '8');
+    })()`);
+    await cdp.send('Page.navigate', { url: 'https://anime-sama.tv/catalogue/my-hero-academia/saison1/vostfr/' }, pageSid);
+    await sleep(900);
+
+    // Wait for Anime-Sama to restore Episode 9 and our chip to show OP 0:00 (NEVER Ep 1's Rés 1:05 / OP 3:14!)
+    const s1e9Chip = await waitFor(
+      () => cdp.eval(pageSid, `(() => {
+        const idx = document.getElementById('selectEpisodes')?.selectedIndex;
+        const t = document.getElementById('asStatusChip')?.textContent || '';
+        return idx === 8 && t.includes('OP') ? t : null;
+      })()`),
+      20000,
+      300,
+      'S1E9 restored with accurate chip'
+    );
+    await sleep(1200); // Ensure no stale Episode 1 response overwrites it later!
+    const s1e9ChipStable = await cdp.eval(pageSid, `document.getElementById('asStatusChip')?.textContent || ''`);
+    console.log('  [PASS] S1E9 restored chip (stable):', s1e9ChipStable);
+    assert.ok(s1e9ChipStable.includes('OP 0:00'), `Expected OP 0:00 on S1E9, got: ${s1e9ChipStable}`);
+    assert.ok(!s1e9ChipStable.includes('Rés 1:05') && !s1e9ChipStable.includes('OP 3:14'), `Stale Ep 1 timestamps leaked into S1E9: ${s1e9ChipStable}`);
+
+    // Listen for SITE_INTRO_SKIPPED and start playback via jwplayer().play(true) (triggers anime-sama-intro-v7.js!)
+    await cdp.eval(pageSid, `window.__siteIntroSkipped = false; window.addEventListener('message', e => { if (e.data?.event === 'SITE_INTRO_SKIPPED') window.__siteIntroSkipped = true; });`);
+    const s1e9Player = await getActivePlayer(25000);
+    await sleep(500);
+    await cdp.eval(s1e9Player.sid, `(() => { if (typeof jwplayer === 'function') jwplayer().play(true); else document.querySelector('video')?.play(); })()`);
+
+    const s1e9AfterOp = await waitFor(
+      () => cdp.eval(s1e9Player.sid, `(() => { const v = document.querySelector('video'); return v && v.currentTime >= 88 ? v.currentTime : null; })()`),
+      12000,
+      250,
+      'S1E9 logo + OP auto-skip straight to ~90.5s'
+    );
+    const introSkipped = await cdp.eval(pageSid, `window.__siteIntroSkipped`);
+    const introOverlayStillThere = await cdp.eval(s1e9Player.sid, `Boolean(document.querySelector('.as-intro:not(.is-leaving)'))`);
+    console.log(`  [PASS] S1E9 skipped to ${s1e9AfterOp.toFixed(2)}s | siteIntroSkipped=${introSkipped} | introOverlayBlocking=${introOverlayStillThere}`);
+    assert.ok(s1e9AfterOp >= 89 && s1e9AfterOp <= 100, `Expected post-OP ~90.5s, got ${s1e9AfterOp}`);
+    assert.equal(introOverlayStillThere, false, 'Vidmoly Anime-Sama logo overlay must not block playback!');
+
+    console.log('\nALL 6 LIVE HELIUM E2E TESTS PASSED!');
   } finally {
     cdp?.close();
     proc.kill('SIGTERM');

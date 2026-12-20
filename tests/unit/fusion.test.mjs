@@ -173,3 +173,44 @@ test('Manual per-season offset shifts fused timestamps cleanly and preserves 0 d
   assert.equal(shifted.ending.start, 1315.5);
   assert.equal(shifted.meta.seasonOffsetSec, 5);
 });
+
+test('MHA S1E1 protects series premiere cold open from bogus IntroDB recap & S1E9 starts with OP at 0:00', () => {
+  const s1e1 = resolveEpisodeDescriptor({
+    pathname: '/catalogue/my-hero-academia/saison1/vostfr/',
+    episodeIndex: 0,
+    episodeLabel: 'Episode 1'
+  });
+  const fused1 = fuseTimestamps({
+    actualDuration: 1456,
+    descriptor: s1e1,
+    introDb: {
+      recap: { start_sec: 0, end_sec: 65.4, confidence: 1, submission_count: 1 },
+      intro: { start_sec: 193.8, end_sec: 288.8, confidence: 1, submission_count: 1 },
+      outro: { start_sec: 1351.3, end_sec: 1441.2, confidence: 1, submission_count: 1 }
+    }
+  });
+  assert.equal(fused1.recap, null, 'Series premiere S1E1 must NEVER have a recap');
+  assert.equal(fused1.opening.start, 193.8);
+
+  const s1e9 = resolveEpisodeDescriptor({
+    pathname: '/catalogue/my-hero-academia/saison1/vostfr/',
+    episodeIndex: 8,
+    episodeLabel: 'Episode 9'
+  });
+  const fused9 = fuseTimestamps({
+    actualDuration: 1456,
+    descriptor: s1e9,
+    introDb: {
+      recap: null,
+      intro: { start_sec: 0.1, end_sec: 90.4, confidence: 1, submission_count: 1 },
+      outro: { start_sec: 1350.6, end_sec: 1440.6, confidence: 1, submission_count: 1 }
+    },
+    aniSkip: [
+      { skipType: 'op', interval: { startTime: 0.2, endTime: 90.2 }, episodeLength: 1455.1 },
+      { skipType: 'ed', interval: { startTime: 1350.4, endTime: 1440.5 }, episodeLength: 1455.1 }
+    ]
+  });
+  assert.equal(fused9.recap, null);
+  assert.equal(fused9.opening.start, 0.1);
+  assert.equal(fused9.opening.end, 90.4);
+});

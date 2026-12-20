@@ -44,6 +44,7 @@
   let currentSeasonOffset = 0;
   let lastKnownDuration = null;
   let activeFrameId = null;
+  let episodeLoadSeq = 0;
 
   // Next-episode warm preloader state
   let preloadState = null;
@@ -488,16 +489,31 @@
   // --- Episode Lifecycle ---
   async function loadTimestampsForCurrent(actualDuration = null) {
     if (!snapshot?.ready) return;
+    const seq = ++episodeLoadSeq;
+    const targetEpIdx = snapshot.episodeIndex;
+    const targetPathname = snapshot.pathname;
+
     const resp = await sendRuntime({
       type: MSG.FETCH_TIMESTAMPS,
       payload: {
-        pathname: snapshot.pathname,
+        pathname: targetPathname,
         title: snapshot.title,
-        episodeIndex: snapshot.episodeIndex,
+        episodeIndex: targetEpIdx,
         episodeLabel: snapshot.episodeLabel,
         actualDuration
       }
     });
+
+    // Guard against stale async responses (e.g. initial Episode 1 finishing after setCorrectEpisode switched to Episode 9!)
+    const liveSelectIdx = document.getElementById('selectEpisodes')?.selectedIndex;
+    if (
+      seq !== episodeLoadSeq ||
+      !snapshot ||
+      snapshot.episodeIndex !== targetEpIdx ||
+      (typeof liveSelectIdx === 'number' && liveSelectIdx >= 0 && liveSelectIdx !== targetEpIdx)
+    ) {
+      return;
+    }
 
     if (resp?.ok) {
       currentDescriptor = resp.descriptor;
@@ -505,6 +521,8 @@
       currentSeasonOffset = resp.seasonOffsetSec || 0;
       if (resp.hasThemeFp) currentHasThemeFp = resp.hasThemeFp;
       sendToIframe(getActiveIframe(), 'UPDATE_TIMESTAMPS', {
+        episodeIndex: targetEpIdx,
+        descriptor: currentDescriptor,
         timestamps: currentTimestamps,
         hasThemeFp: currentHasThemeFp
       });
@@ -517,16 +535,30 @@
 
   async function onEpisodeContextChanged(newSnap) {
     if (!newSnap?.ready) return;
+    const epChanged = !snapshot || snapshot.episodeIndex !== newSnap.episodeIndex;
     const prevKey = snapshot ? `${snapshot.episodeIndex}:${snapshot.playerIndex}:${snapshot.iframeSrc}` : '';
     const nextKey = `${newSnap.episodeIndex}:${newSnap.playerIndex}:${newSnap.iframeSrc}`;
     snapshot = newSnap;
-    if (prevKey === nextKey && currentTimestamps) return;
+    if (prevKey === nextKey && currentTimestamps && currentDescriptor?.episodeIndex === newSnap.episodeIndex) {
+      return;
+    }
+
+    if (epChanged) {
+      // Clear stale timestamps immediately so an old episode's recap/OP can NEVER trigger on the new episode!
+      currentTimestamps = null;
+      currentDescriptor = null;
+      lastKnownDuration = null;
+    }
 
     destroyPreloader();
     hideSkipPrompt();
     await loadTimestampsForCurrent(null);
 
+    // Re-check snapshot didn't change again while awaiting timestamps
+    if (!snapshot || snapshot.episodeIndex !== newSnap.episodeIndex) return;
+
     sendToIframe(getActiveIframe(), 'INIT_CONFIG', {
+      episodeIndex: snapshot.episodeIndex,
       settings,
       timestamps: currentTimestamps,
       descriptor: currentDescriptor,
@@ -603,11 +635,22 @@
     switch (event) {
       case 'IFRAME_HELLO': {
         activeFrameId = frameId;
-        if (!snapshot?.ready) {
-          snapshot = await callMain('GET_SNAPSHOT');
-          if (snapshot?.ready) await loadTimestampsForCurrent(null);
+        // Always fetch a fresh snapshot so async setCorrectEpisode() / grid clicks are never missed!
+        const freshSnap = await callMain('GET_SNAPSHOT');
+        if (freshSnap?.ready) {
+          const mismatch =
+            !snapshot?.ready ||
+            snapshot.episodeIndex !== freshSnap.episodeIndex ||
+            currentDescriptor?.episodeIndex !== freshSnap.episodeIndex ||
+            !currentTimestamps;
+          if (mismatch) {
+            await onEpisodeContextChanged(freshSnap);
+            break;
+          }
+          snapshot = freshSnap;
         }
         sendToIframe(activeIframe, 'INIT_CONFIG', {
+          episodeIndex: snapshot?.episodeIndex,
           settings,
           timestamps: currentTimestamps,
           descriptor: currentDescriptor,
@@ -623,6 +666,10 @@
       case 'VIDEO_METADATA': {
         if (payload?.duration && Number.isFinite(payload.duration)) {
           lastKnownDuration = payload.duration;
+          const freshSnap = await callMain('GET_SNAPSHOT');
+          if (freshSnap?.ready && (!snapshot || snapshot.episodeIndex !== freshSnap.episodeIndex)) {
+            await onEpisodeContextChanged(freshSnap);
+          }
           await loadTimestampsForCurrent(payload.duration);
         }
         break;
@@ -794,11 +841,14 @@
 
     ensureHud();
 
+    // Wait for Anime-Sama's async account/history restore (window.asHisto.pret) so we read
+    // the actual saved episode instead of transient index 0 (Episode 1)!
+    await callMain('WAIT_PAGE_READY');
+
     // Wait briefly for Anime-Sama's videos.js to populate #selectEpisodes & #selectLecteurs
     for (let attempt = 0; attempt < 12; attempt++) {
       const snap = await callMain('GET_SNAPSHOT');
       if (snap?.ready) {
-        // Restore preferred player host (e.g. Vidmoly / Uqload) if enabled
         if (settings.preservePlayer && playerPrefs?.preferredHost && snap.playerName !== playerPrefs.preferredHost) {
           const res = await callMain('APPLY_PREFERRED_PLAYER', {
             preferredHostName: playerPrefs.preferredHost
@@ -810,6 +860,20 @@
         break;
       }
       await new Promise((r) => setTimeout(r, 250));
+    }
+
+    // Watch #selectEpisodes value/grid changes passively in case an async site script updates it without firing change
+    const epSel = document.getElementById('selectEpisodes');
+    if (epSel) {
+      const checkSync = async () => {
+        if (!snapshot?.ready) return;
+        if (epSel.selectedIndex >= 0 && epSel.selectedIndex !== snapshot.episodeIndex) {
+          const fresh = await callMain('GET_SNAPSHOT');
+          if (fresh?.ready) await onEpisodeContextChanged(fresh);
+        }
+      };
+      epSel.addEventListener('change', checkSync);
+      document.getElementById('ctGrille')?.addEventListener('click', () => setTimeout(checkSync, 60));
     }
   }
 

@@ -231,6 +231,20 @@
 
     try {
       switch (action) {
+        case 'WAIT_PAGE_READY': {
+          // Wait for Anime-Sama's async account/history restore (window.asHisto.pret)
+          // so we read the REAL restored episode (e.g. Episode 9) instead of transient Episode 1!
+          if (window.asHisto && window.asHisto.pret) {
+            await Promise.race([
+              Promise.resolve(window.asHisto.pret).catch(() => {}),
+              new Promise((r) => setTimeout(r, 2500))
+            ]);
+            // Give setCorrectEpisode() a micro-tick after asHisto.pret resolves to update #selectEpisodes
+            await new Promise((r) => setTimeout(r, 80));
+          }
+          reply(reqId, buildSnapshot());
+          break;
+        }
         case 'GET_SNAPSHOT': {
           reply(reqId, buildSnapshot());
           break;
@@ -321,6 +335,26 @@
       };
       wrapped.__asWrapped = true;
       window.updateNavBoundaries = wrapped;
+    }
+    if (typeof window.placerLecteur === 'function' && !window.placerLecteur.__asWrapped) {
+      const orig = window.placerLecteur;
+      const wrapped = function (...args) {
+        const r = orig.apply(this, args);
+        emit('STATE_CHANGED', buildSnapshot());
+        return r;
+      };
+      wrapped.__asWrapped = true;
+      window.placerLecteur = wrapped;
+    }
+    if (typeof window.updateUIAfterLoad === 'function' && !window.updateUIAfterLoad.__asWrapped) {
+      const orig = window.updateUIAfterLoad;
+      const wrapped = function (...args) {
+        const r = orig.apply(this, args);
+        emit('STATE_CHANGED', buildSnapshot());
+        return r;
+      };
+      wrapped.__asWrapped = true;
+      window.updateUIAfterLoad = wrapped;
     }
   }
 

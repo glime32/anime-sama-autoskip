@@ -4,6 +4,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   skipOpening: 'auto',
   skipEnding: 'auto',
   skipRecap: 'auto',
+  skipSiteIntro: true,
   protectPostCredits: true,
   autoNextEpisode: true,
   autoNextSeason: true,

@@ -392,9 +392,12 @@ export function fuseTimestamps({
   }
 
   // --- 5. Fuse Start Recap ---
-  const recapIdb = isValidRecap(idb.recap, opening, duration);
-  const recapAs = alignedAs ? isValidRecap(alignedAs.recap, opening, duration) : null;
-  const recapAsk = isValidRecap(ask.recap, opening, duration);
+  // Season 1 Episode 1 of any series cannot have a "recap of previous episode"
+  // (protects iconic series cold opens like MHA S1E1 against erroneous community recap submissions)
+  const isSeriesPremiere = descriptor?.season === 1 && descriptor?.episode === 1;
+  const recapIdb = isSeriesPremiere ? null : isValidRecap(idb.recap, opening, duration);
+  const recapAs = isSeriesPremiere ? null : alignedAs ? isValidRecap(alignedAs.recap, opening, duration) : null;
+  const recapAsk = isSeriesPremiere ? null : isValidRecap(ask.recap, opening, duration);
 
   let recap = null;
   if (recapIdb) {

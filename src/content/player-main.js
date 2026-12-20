@@ -35,8 +35,53 @@
   const prefetchInFlight = new Set();
 
   let preserveFullscreenEnabled = true;
+  let skipSiteIntroEnabled = true;
   let hostIsFullscreen = false;
   let bypassFullscreenHook = false;
+  let siteIntroStyleEl = null;
+
+  function syncSiteIntroStyle() {
+    if (skipSiteIntroEnabled) {
+      if (!siteIntroStyleEl && document.head) {
+        siteIntroStyleEl = document.createElement('style');
+        siteIntroStyleEl.id = 'asHideSiteIntro';
+        siteIntroStyleEl.textContent = '.as-intro { opacity: 0 !important; pointer-events: none !important; transition: none !important; }';
+        document.head.appendChild(siteIntroStyleEl);
+      }
+    } else if (siteIntroStyleEl) {
+      siteIntroStyleEl.remove();
+      siteIntroStyleEl = null;
+    }
+  }
+
+  function clickSiteIntroSkipNow() {
+    if (!skipSiteIntroEnabled) return false;
+    const btn = document.querySelector('.as-intro__skip, #skip-intro');
+    if (btn && typeof btn.click === 'function') {
+      btn.click();
+      emitToController('SITE_INTRO_SKIPPED', {});
+      return true;
+    }
+    return false;
+  }
+
+  // Vidmoly's anime-sama-intro-v7.js dispatches 'animeSamaIntroStart' synchronously inside begin(),
+  // then attaches the click listener to .as-intro__skip at the end of begin().
+  // Clicking via setTimeout(..., 0) runs immediately after begin() finishes -> < 1 ms, zero flash, mute restored cleanly!
+  window.addEventListener('animeSamaIntroStart', () => {
+    emitToController('SITE_INTRO_STATE', { active: true });
+    if (!skipSiteIntroEnabled) return;
+    syncSiteIntroStyle();
+    setTimeout(() => {
+      if (!clickSiteIntroSkipNow()) {
+        setTimeout(clickSiteIntroSkipNow, 40);
+      }
+    }, 0);
+  });
+
+  window.addEventListener('animeSamaIntroEnd', () => {
+    emitToController('SITE_INTRO_STATE', { active: false });
+  });
 
   const origFetch = window.fetch ? window.fetch.bind(window) : null;
   const origXhrOpen = XMLHttpRequest.prototype.open;
@@ -860,6 +905,18 @@
         if (typeof payload?.hostIsFullscreen === 'boolean') {
           hostIsFullscreen = payload.hostIsFullscreen;
         }
+        if (typeof payload?.skipSiteIntro === 'boolean') {
+          skipSiteIntroEnabled = payload.skipSiteIntro;
+          syncSiteIntroStyle();
+          if (skipSiteIntroEnabled) clickSiteIntroSkipNow();
+        }
+        break;
+      }
+
+      case 'DISMISS_RESUME_PROMPT': {
+        const noBtn = document.getElementById('resume-no');
+        if (noBtn) noBtn.click();
+        else document.getElementById('resume-overlay')?.remove();
         break;
       }
 

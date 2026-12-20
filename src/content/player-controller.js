@@ -47,6 +47,8 @@
   let lastTickTs = 0;
   let lastObservedTime = 0;
   let applyingSavedVolume = false;
+  let siteIntroActive = false;
+  let activeEpisodeIndex = null;
   let qualityApplied = false;
   let durationReported = 0;
 
@@ -186,6 +188,11 @@
 
   function drivePreloadMode() {
     if (!isPreloadFrame || !videoEl || guards.preloadReadySent) return;
+
+    // Dismiss Vidmoly's "Reprendre la lecture ?" modal in preload frames so it buffers from targetStart cleanly
+    if (document.getElementById('resume-overlay')) {
+      postToMain('DISMISS_RESUME_PROMPT', {});
+    }
 
     if (!videoEl.muted || videoEl.volume !== 0) {
       videoEl.muted = true;
@@ -697,7 +704,7 @@
     });
 
     v.addEventListener('volumechange', () => {
-      if (isPreloadFrame || applyingSavedVolume) return;
+      if (isPreloadFrame || applyingSavedVolume || siteIntroActive) return;
       postToHost('VOLUME_CHANGED', {
         volume: Math.round(v.volume * 1000) / 1000,
         muted: Boolean(v.muted)
@@ -749,6 +756,14 @@
         if (!isPreloadFrame) postToHost('REQUEST_HOST_FULLSCREEN', payload);
         break;
       }
+      case 'SITE_INTRO_STATE': {
+        siteIntroActive = Boolean(payload?.active);
+        break;
+      }
+      case 'SITE_INTRO_SKIPPED': {
+        postToHost('SITE_INTRO_SKIPPED', payload);
+        break;
+      }
       case 'THEME_FP_EXTRACTED': {
         if (!isPreloadFrame && payload?.fingerprint && state.descriptor?.seasonKey) {
           state.hasThemeFp = { ...(state.hasThemeFp || {}), [payload.kind]: true };
@@ -780,6 +795,13 @@
 
     switch (command) {
       case 'INIT_CONFIG': {
+        const incomingEpIdx = typeof payload?.episodeIndex === 'number' ? payload.episodeIndex : null;
+        if (incomingEpIdx !== null && activeEpisodeIndex !== null && incomingEpIdx !== activeEpisodeIndex) {
+          guards = resetGuards();
+          lastObservedTime = 0;
+        }
+        if (incomingEpIdx !== null) activeEpisodeIndex = incomingEpIdx;
+
         state.settings = payload?.settings || state.settings;
         state.timestamps = payload?.timestamps ?? state.timestamps;
         state.descriptor = payload?.descriptor ?? state.descriptor;
@@ -793,7 +815,8 @@
 
         postToMain('SET_FS_CONFIG', {
           preserveFullscreen: Boolean(state.settings?.preserveFullscreen),
-          hostIsFullscreen: Boolean(payload?.hostIsFullscreen)
+          hostIsFullscreen: Boolean(payload?.hostIsFullscreen),
+          skipSiteIntro: state.settings?.skipSiteIntro !== false
         });
 
         findVideo();
@@ -809,6 +832,13 @@
       }
 
       case 'UPDATE_TIMESTAMPS': {
+        const incomingEpIdx = typeof payload?.episodeIndex === 'number' ? payload.episodeIndex : null;
+        if (incomingEpIdx !== null && activeEpisodeIndex !== null && incomingEpIdx !== activeEpisodeIndex) {
+          guards = resetGuards();
+          lastObservedTime = 0;
+        }
+        if (incomingEpIdx !== null) activeEpisodeIndex = incomingEpIdx;
+        if (payload?.descriptor) state.descriptor = payload.descriptor;
         state.timestamps = payload?.timestamps || null;
         if (payload?.hasThemeFp) state.hasThemeFp = payload.hasThemeFp;
         scheduleSilentThemeLearning();
@@ -818,7 +848,8 @@
       case 'UPDATE_SETTINGS': {
         state.settings = payload?.settings || state.settings;
         postToMain('SET_FS_CONFIG', {
-          preserveFullscreen: Boolean(state.settings?.preserveFullscreen)
+          preserveFullscreen: Boolean(state.settings?.preserveFullscreen),
+          skipSiteIntro: state.settings?.skipSiteIntro !== false
         });
         break;
       }

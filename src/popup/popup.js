@@ -2,6 +2,7 @@ import { MSG, DEFAULT_SETTINGS } from '../shared/constants.js';
 
 const BOOL_KEYS = [
   'enabled',
+  'skipSiteIntro',
   'protectPostCredits',
   'audioRecapDetection',
   'audioThemeDetection',
