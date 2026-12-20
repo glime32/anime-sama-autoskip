@@ -1,0 +1,189 @@
+/* Anime-Sama AutoSkip — Sober Dark Overlay & Persistent Fullscreen Container */
+
+.as-fs-container {
+  position: relative !important;
+}
+
+.as-fs-container:fullscreen,
+.as-fs-container.as-is-fullscreen {
+  width: 100vw !important;
+  height: 100vh !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  background: #000 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+.as-fs-container:fullscreen > iframe#playerDF,
+.as-fs-container.as-is-fullscreen > iframe#playerDF {
+  width: 100vw !important;
+  height: 100vh !important;
+  max-width: none !important;
+  max-height: none !important;
+  aspect-ratio: auto !important;
+  border: 0 !important;
+}
+
+/* Warm preloader iframe: full layout box at near-zero opacity so Chromium buffers HLS normally */
+.as-preload-frame {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  opacity: 0.001 !important;
+  pointer-events: none !important;
+  z-index: -1 !important;
+  border: 0 !important;
+}
+
+/* HUD overlay inside .ct-lecteur (remains visible in persistent fullscreen) */
+.as-hud-root {
+  position: absolute;
+  right: 16px;
+  bottom: 58px;
+  z-index: 2147483640;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+}
+
+.as-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: rgba(15, 18, 24, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e5e9f0;
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+
+.as-pill[hidden] {
+  display: none !important;
+}
+
+.as-pill-label {
+  color: #cfd6e2;
+  white-space: nowrap;
+}
+
+.as-pill-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+  color: #f3f6fb;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.as-pill-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.as-pill-primary {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(96, 165, 250, 0.45);
+  color: #dbeafe;
+}
+
+.as-pill-primary:hover {
+  background: rgba(59, 130, 246, 0.34);
+}
+
+/* Discreet status chip next to Anime-Sama's player metadata */
+.as-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: 8px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: #131720;
+  border: 1px solid #262c3a;
+  color: #aeb7c6;
+  font-size: 11.5px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+  vertical-align: middle;
+}
+
+.as-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #5b6475;
+  flex-shrink: 0;
+}
+
+.as-dot[data-state="active"] {
+  background: #60a5fa;
+}
+
+.as-dot[data-state="off"] {
+  background: #475061;
+}
+
+.as-chip-fs {
+  appearance: none;
+  border: 1px solid #2e3647;
+  background: #1b2130;
+  color: #d6deeb;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.as-chip-fs:hover {
+  background: #252e42;
+  color: #ffffff;
+}
+
+/* Discreet auto-fading mouse button for persistent fullscreen inside .ct-lecteur */
+.as-corner-fs {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 2147483635;
+  width: 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(14, 17, 23, 0.72);
+  color: #dbe3f0;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.18s ease, background 0.15s ease;
+  backdrop-filter: blur(6px);
+}
+
+.as-fs-container:hover .as-corner-fs,
+.as-corner-fs:focus-visible {
+  opacity: 0.88;
+}
+
+.as-corner-fs:hover {
+  opacity: 1;
+  background: rgba(24, 30, 42, 0.92);
+  color: #ffffff;
+}

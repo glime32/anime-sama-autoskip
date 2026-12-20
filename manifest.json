@@ -1,0 +1,110 @@
+{
+  "manifest_version": 3,
+  "name": "Anime-Sama AutoSkip",
+  "version": "1.1.0",
+  "description": "Skip automatique précis des résumés, openings et endings sur Anime-Sama, protection post-générique et préchargement d'épisodes (optimisé pour My Hero Academia).",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://api.introdb.app/*",
+    "https://api.aniskip.com/*",
+    "https://api.anime-skip.com/*",
+    "https://graphql.anilist.co/*",
+    "https://api.jikan.moe/*",
+    "https://relations.yuna.moe/*"
+  ],
+  "background": {
+    "service_worker": "src/background/service-worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Anime-Sama AutoSkip",
+    "default_popup": "src/popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.anime-sama.tv/catalogue/*",
+        "https://anime-sama.tv/catalogue/*",
+        "https://*.anime-sama.org/catalogue/*",
+        "https://anime-sama.org/catalogue/*",
+        "https://*.anime-sama.si/catalogue/*",
+        "https://anime-sama.si/catalogue/*",
+        "https://*.anime-sama.fr/catalogue/*",
+        "https://anime-sama.fr/catalogue/*",
+        "https://*.anime-sama.to/catalogue/*",
+        "https://anime-sama.to/catalogue/*",
+        "https://*.anime-sama.eu/catalogue/*",
+        "https://anime-sama.eu/catalogue/*",
+        "https://*.anime-sama.pw/catalogue/*",
+        "https://anime-sama.pw/catalogue/*"
+      ],
+      "js": [
+        "src/content/host-main.js"
+      ],
+      "run_at": "document_end",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://*.anime-sama.tv/catalogue/*",
+        "https://anime-sama.tv/catalogue/*",
+        "https://*.anime-sama.org/catalogue/*",
+        "https://anime-sama.org/catalogue/*",
+        "https://*.anime-sama.si/catalogue/*",
+        "https://anime-sama.si/catalogue/*",
+        "https://*.anime-sama.fr/catalogue/*",
+        "https://anime-sama.fr/catalogue/*",
+        "https://*.anime-sama.to/catalogue/*",
+        "https://anime-sama.to/catalogue/*",
+        "https://*.anime-sama.eu/catalogue/*",
+        "https://anime-sama.eu/catalogue/*",
+        "https://*.anime-sama.pw/catalogue/*",
+        "https://anime-sama.pw/catalogue/*"
+      ],
+      "js": [
+        "src/content/host-controller.js"
+      ],
+      "css": [
+        "src/content/overlay.css"
+      ],
+      "run_at": "document_end"
+    },
+    {
+      "matches": [
+        "https://*/*",
+        "http://*/*"
+      ],
+      "all_frames": true,
+      "match_about_blank": false,
+      "js": [
+        "src/content/player-main.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://*/*",
+        "http://*/*"
+      ],
+      "all_frames": true,
+      "match_about_blank": false,
+      "js": [
+        "src/content/player-controller.js"
+      ],
+      "run_at": "document_end"
+    }
+  ]
+}

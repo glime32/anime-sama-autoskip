@@ -1,0 +1,451 @@
+/**
+ * Live End-to-End Test Suite running in an isolated Helium Browser instance via Browser-level CDP.
+ * Tests real Anime-Sama pages across MHA Seasons 2, 3 (VF), 6, and 8 (never Season 1).
+ */
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+
+const EXT_PATH = '/home/glime/extensions/anime-sama-autoskip';
+const PORT = 19239;
+const USER_DIR = `/tmp/helium-as-e2e-${Date.now()}`;
+
+class BrowserCdp {
+  constructor(wsUrl) {
+    this.wsUrl = wsUrl;
+    this.seq = 1;
+    this.pending = new Map();
+    this.sessions = new Map(); // targetId -> sessionId
+  }
+
+  async connect() {
+    this.ws = new WebSocket(this.wsUrl);
+    await new Promise((resolve, reject) => {
+      this.ws.addEventListener('open', resolve, { once: true });
+      this.ws.addEventListener('error', reject, { once: true });
+    });
+    this.ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(ev.data.toString());
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message));
+        else resolve(msg.result);
+      }
+    });
+  }
+
+  send(method, params = {}, sessionId = undefined) {
+    const id = this.seq++;
+    const payload = { id, method, params };
+    if (sessionId) payload.sessionId = sessionId;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP timeout: ${method}`));
+      }, 25000);
+      this.pending.set(id, {
+        resolve: (r) => { clearTimeout(timer); resolve(r); },
+        reject: (e) => { clearTimeout(timer); reject(e); }
+      });
+      this.ws.send(JSON.stringify(payload));
+    });
+  }
+
+  async attach(targetId) {
+    if (this.sessions.has(targetId)) return this.sessions.get(targetId);
+    const { sessionId } = await this.send('Target.attachToTarget', { targetId, flatten: true });
+    this.sessions.set(targetId, sessionId);
+    return sessionId;
+  }
+
+  async eval(sessionId, expression, { userGesture = false } = {}) {
+    const res = await this.send(
+      'Runtime.evaluate',
+      { expression, returnByValue: true, awaitPromise: true, userGesture },
+      sessionId
+    );
+    if (res.exceptionDetails) {
+      throw new Error(`Eval error: ${res.exceptionDetails.text} ${res.exceptionDetails.exception?.description || ''}`);
+    }
+    return res.result?.value;
+  }
+
+  close() {
+    try { this.ws?.close(); } catch {}
+  }
+}
+
+async function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function waitFor(fn, timeoutMs = 35000, intervalMs = 400, label = 'condition') {
+  const start = Date.now();
+  let lastVal = null;
+  while (Date.now() - start < timeoutMs) {
+    try {
+      lastVal = await fn();
+      if (lastVal) return lastVal;
+    } catch {
+      // transient detached frame during reload/swap
+    }
+    await sleep(intervalMs);
+  }
+  throw new Error(`Timeout waiting for ${label} (last=${JSON.stringify(lastVal)})`);
+}
+
+async function main() {
+  const proc = spawn(
+    '/usr/bin/helium-browser',
+    [
+      `--user-data-dir=${USER_DIR}`,
+      `--remote-debugging-port=${PORT}`,
+      `--disable-extensions-except=${EXT_PATH}`,
+      `--load-extension=${EXT_PATH}`,
+      '--headless=new',
+      '--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--autoplay-policy=no-user-gesture-required',
+      '--window-size=1280,720',
+      'https://anime-sama.tv/catalogue/my-hero-academia/saison2/vostfr/'
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+
+  let cdp = null;
+
+  try {
+    let ver = null;
+    for (let i = 0; i < 30; i++) {
+      try {
+        ver = await (await fetch(`http://127.0.0.1:${PORT}/json/version`)).json();
+        if (ver?.webSocketDebuggerUrl) break;
+      } catch {}
+      await sleep(300);
+    }
+    assert.ok(ver?.webSocketDebuggerUrl, 'Helium CDP browser endpoint not found');
+
+    cdp = new BrowserCdp(ver.webSocketDebuggerUrl);
+    await cdp.connect();
+
+    // Verify our extension service worker loaded
+    const swTarget = await waitFor(async () => {
+      const { targetInfos } = await cdp.send('Target.getTargets');
+      return targetInfos.find((t) => t.url.includes('service-worker.js')) || null;
+    }, 15000, 300, 'extension service worker');
+    console.log('[OK] Helium launched & service worker loaded:', swTarget.url);
+
+    // Attach to initial page target
+    const pageTarget = await waitFor(async () => {
+      const { targetInfos } = await cdp.send('Target.getTargets');
+      return targetInfos.find((t) => t.type === 'page') || null;
+    }, 15000, 300, 'page target');
+    let pageSid = await cdp.attach(pageTarget.targetId);
+
+    // Helper: find active video iframe session matching #playerDF (not #asPreloadFrame!)
+    async function getActivePlayer(timeoutMs = 35000) {
+      return waitFor(async () => {
+        const expectedSrc = await cdp.eval(pageSid, `document.getElementById('playerDF')?.getAttribute('src') || ''`);
+        if (!expectedSrc || !expectedSrc.startsWith('http')) return null;
+
+        const { targetInfos } = await cdp.send('Target.getTargets');
+        const iframes = targetInfos.filter((t) => t.type === 'iframe' && t.url && !t.url.includes('anime-sama'));
+        for (const t of iframes) {
+          try {
+            const sid = await cdp.attach(t.targetId);
+            const info = await cdp.eval(
+              sid,
+              `(() => {
+                if (window.name === 'as-preload-frame') return null;
+                const v = document.querySelector('video');
+                if (!v || v.readyState < 1 || !Number.isFinite(v.duration) || v.duration < 300) return null;
+                return { dur: v.duration, ct: v.currentTime, rs: v.readyState, href: location.href };
+              })()`
+            );
+            if (info && (info.href === expectedSrc || info.href.includes(expectedSrc.split('?')[0].slice(-14)))) {
+              return { sid, targetId: t.targetId, ...info };
+            }
+          } catch {}
+        }
+        return null;
+      }, timeoutMs, 500, 'active player iframe ready');
+    }
+
+    async function openSeasonAndSelect(url, epIdx, isFirstLoad = false) {
+      if (!isFirstLoad) {
+        await cdp.send('Page.navigate', { url }, pageSid);
+        await sleep(800);
+      }
+      // First load in a fresh profile may wait for Helium's bundled uBlock Origin initial list load
+      const timeout = isFirstLoad ? 45000 : 20000;
+      await waitFor(
+        () => cdp.eval(pageSid, `(document.getElementById('selectEpisodes')?.options?.length || 0) > ${epIdx}`),
+        timeout,
+        400,
+        `episode select populated (${url})`
+      );
+      await waitFor(
+        () => cdp.eval(pageSid, `typeof window.selectEpisode === 'function' && Boolean(window.epsJeton)`),
+        timeout,
+        400,
+        'videos.js initialized'
+      );
+
+      await cdp.eval(
+        pageSid,
+        `(() => {
+          const sel = document.getElementById('selectEpisodes');
+          if (sel.selectedIndex !== ${epIdx}) {
+            sel.selectedIndex = ${epIdx};
+            selectEpisode();
+          }
+        })()`
+      );
+
+      const chip = await waitFor(
+        () => cdp.eval(pageSid, `(() => { const t = document.getElementById('asStatusChip')?.textContent || ''; return (t.includes('OP') || t.includes('ED')) ? t : null; })()`),
+        20000,
+        400,
+        'AutoSkip status chip'
+      );
+
+      const player = await getActivePlayer(35000);
+      // Give INIT_CONFIG + VIDEO_METADATA a moment to sync
+      await sleep(700);
+      const updatedChip = await cdp.eval(pageSid, `document.getElementById('asStatusChip')?.textContent || ''`);
+      return { chip: updatedChip || chip, player };
+    }
+
+    // =========================================================================
+    // TEST 1: MHA Saison 2 VOSTFR — Ep 10 -> Ep 11
+    // (Merged Recap+OP skip, Volume save, Ep 11 warm preload, Persistent Fullscreen, Instant ED swap!)
+    // =========================================================================
+    console.log('\n=== TEST 1: MHA Saison 2 VOSTFR — Ep 10 -> Ep 11 ===');
+    const t1 = await openSeasonAndSelect('https://anime-sama.tv/catalogue/my-hero-academia/saison2/vostfr/', 9, true);
+    console.log('  Status chip:', t1.chip);
+    console.log('  Player:', t1.player.href, `dur=${t1.player.dur.toFixed(1)}s`);
+    assert.ok(t1.chip.includes('Rés') && t1.chip.includes('OP') && t1.chip.includes('ED'), `Missing segments: ${t1.chip}`);
+
+    // Play from t=1.5s with volume=0.42 -> must auto-skip merged Recap + OP straight past 157s!
+    await cdp.eval(
+      t1.player.sid,
+      `(() => {
+        const v = document.querySelector('video');
+        v.volume = 0.42;
+        v.muted = false;
+        v.currentTime = 1.5;
+        v.play().catch(() => {});
+      })()`
+    );
+
+    const afterRecapOp = await waitFor(
+      () => cdp.eval(t1.player.sid, `(() => { const v = document.querySelector('video'); return v && v.currentTime >= 155 ? v.currentTime : null; })()`),
+      15000,
+      250,
+      'Merged Recap+OP auto-skip'
+    );
+    console.log(`  [PASS] Merged Recap + OP skipped to ${afterRecapOp.toFixed(2)}s`);
+    assert.ok(afterRecapOp >= 155 && afterRecapOp <= 172, `Unexpected post-OP time: ${afterRecapOp}`);
+
+    const toastTxt = await cdp.eval(pageSid, `document.querySelector('#asHudRoot .as-toast:not([hidden])')?.textContent || ''`);
+    console.log('  [PASS] Undo toast:', toastTxt);
+    assert.ok(toastTxt.includes('passé'), `Expected undo toast, got: "${toastTxt}"`);
+
+    // Seek to 1272s (39s before ED at 1311s) -> triggers warm Ep 11 preloader!
+    await cdp.eval(t1.player.sid, `document.querySelector('video').currentTime = 1272`);
+    const preReadyChip = await waitFor(
+      () => cdp.eval(pageSid, `(() => { const t = document.getElementById('asStatusChip')?.textContent || ''; return t.includes('Suivant prêt') ? t : null; })()`),
+      28000,
+      500,
+      'Episode 11 preloader ready'
+    );
+    console.log('  [PASS] Episode 11 warm preloader ready:', preReadyChip);
+
+    // Enter Persistent Fullscreen via the new mouse corner button (#asCornerFsBtn)
+    await cdp.eval(pageSid, `document.getElementById('asCornerFsBtn')?.click()`, { userGesture: true });
+    await sleep(300);
+    const fsBefore = await cdp.eval(pageSid, `document.fullscreenElement === document.querySelector('.ct-lecteur')`);
+    console.log('  Persistent fullscreen active via corner mouse button before swap:', fsBefore);
+
+    // Seek to ED start (1311.5s) -> instant atomic swap to Episode 11!
+    const swapT0 = Date.now();
+    await cdp.eval(t1.player.sid, `document.querySelector('video').currentTime = 1311.5`);
+    const swappedIdx = await waitFor(
+      () => cdp.eval(pageSid, `document.getElementById('selectEpisodes')?.selectedIndex === 10 ? 10 : null`),
+      10000,
+      100,
+      'Instant swap to Ep 11'
+    );
+    const swapMs = Date.now() - swapT0;
+    console.log(`  [PASS] Instant transition to Ep 11 (idx=${swappedIdx}) completed in ${swapMs} ms!`);
+
+    const fsAfter = await cdp.eval(pageSid, `document.fullscreenElement === document.querySelector('.ct-lecteur')`);
+    console.log('  [PASS] Persistent fullscreen after swap:', fsAfter);
+    if (fsBefore) assert.equal(fsAfter, true, 'Fullscreen exited during swap!');
+
+    await sleep(900);
+    const ep11 = await getActivePlayer(15000);
+    const ep11State = await cdp.eval(
+      ep11.sid,
+      `(() => { const v = document.querySelector('video'); return { ct: Math.round(v.currentTime*10)/10, vol: Math.round(v.volume*100)/100, muted: v.muted, paused: v.paused, rs: v.readyState }; })()`
+    );
+    console.log('  [PASS] Ep 11 active player state:', ep11State);
+    assert.ok(Math.abs(ep11State.vol - 0.42) < 0.06, `Expected preserved volume ~0.42, got ${ep11State.vol}`);
+    assert.equal(ep11State.muted, false, 'Preloaded player must unmute on activation');
+    assert.equal(ep11State.paused, false, 'Preloaded player must resume playing immediately without reload!');
+
+    await cdp.eval(pageSid, `if (document.fullscreenElement) document.exitFullscreen().catch(() => {})`);
+
+    // =========================================================================
+    // TEST 2: MHA Saison 6 VOSTFR — Ep 2 (Late OP at 3m02s + HLS Post-OP Prefetch + Undo)
+    // =========================================================================
+    console.log('\n=== TEST 2: MHA Saison 6 VOSTFR — Ep 2 (Late OP 3m02s + HLS Post-OP Prefetch + Undo) ===');
+    const t2 = await openSeasonAndSelect('https://anime-sama.tv/catalogue/my-hero-academia/saison6/vostfr/', 1, false);
+    console.log('  Status chip:', t2.chip);
+    assert.ok(t2.chip.includes('OP 3:02'), `Expected OP 3:02 in chip: ${t2.chip}`);
+
+    await cdp.eval(
+      pageSid,
+      `window.__asEv = []; window.addEventListener('message', (e) => {
+        if (e.data?.channel === 'AS_IFRAME_HOST' && (e.data.event === 'PREFETCH_RESULT' || e.data.event === 'PREFETCH_HIT')) {
+          window.__asEv.push({ event: e.data.event, payload: e.data.payload });
+        }
+      });`
+    );
+
+    await cdp.eval(
+      t2.player.sid,
+      `(() => { const v = document.querySelector('video'); v.currentTime = 166; v.play().catch(() => {}); })()`
+    );
+
+    const prefRes = await waitFor(
+      () => cdp.eval(pageSid, `window.__asEv.find(x => x.event === 'PREFETCH_RESULT') || null`),
+      15000,
+      300,
+      'Post-OP HLS prefetch result'
+    );
+    console.log('  [PASS] Post-OP HLS segments prefetched:', prefRes.payload);
+    assert.ok(prefRes.payload.segmentsPrefetched >= 1, 'Expected >=1 HLS segment prefetched');
+
+    // Trigger late OP skip
+    await cdp.eval(t2.player.sid, `document.querySelector('video').currentTime = 182.5`);
+    const afterLateOp = await waitFor(
+      () => cdp.eval(t2.player.sid, `(() => { const v = document.querySelector('video'); return v && v.currentTime >= 270 ? v.currentTime : null; })()`),
+      12000,
+      200,
+      'Late OP auto-skip to ~272s'
+    );
+    await sleep(700);
+    const evs = await cdp.eval(pageSid, `window.__asEv`);
+    console.log(`  [PASS] Late OP (3m02s) skipped to ${afterLateOp.toFixed(2)}s | prefetch events:`, evs);
+
+    // Undo click -> jumps back to ~182.5s and does NOT re-skip
+    await cdp.eval(pageSid, `document.querySelector('#asHudRoot .as-toast .as-pill-btn')?.click()`);
+    const undoTime = await waitFor(
+      () => cdp.eval(t2.player.sid, `(() => { const v = document.querySelector('video'); return v && v.currentTime < 200 ? v.currentTime : null; })()`),
+      8000,
+      250,
+      'Undo seek back'
+    );
+    await sleep(1200);
+    const stayTime = await cdp.eval(t2.player.sid, `document.querySelector('video').currentTime`);
+    console.log(`  [PASS] Undo returned to ${undoTime.toFixed(1)}s and stayed at ${stayTime.toFixed(1)}s`);
+    assert.ok(stayTime < 210, 'Must not re-skip after Undo');
+
+    // =========================================================================
+    // TEST 3: MHA Saison 8 VOSTFR — Ep 1 (Post-Credits Protection + Multi-Quality)
+    // =========================================================================
+    console.log('\n=== TEST 3: MHA Saison 8 VOSTFR — Ep 1 (Post-Credits Protection + Quality) ===');
+    const t3 = await openSeasonAndSelect('https://anime-sama.tv/catalogue/my-hero-academia/saison8/vostfr/', 0, false);
+    console.log('  Status chip:', t3.chip);
+    assert.ok(t3.chip.includes('Post-générique'), `Expected Post-générique on S8E1: ${t3.chip}`);
+
+    const qLevels = await cdp.eval(t3.player.sid, `typeof jwplayer === 'function' ? jwplayer().getQualityLevels().map(l => l.label) : []`);
+    console.log('  S8E1 JWPlayer quality levels:', qLevels);
+
+    // Seek to ED start (1206s) -> MUST skip ED straight to post-credits (~1295s) and STAY on Ep 1!
+    await cdp.eval(
+      t3.player.sid,
+      `(() => { const v = document.querySelector('video'); v.currentTime = 1206; v.play().catch(() => {}); })()`
+    );
+    const afterEdPost = await waitFor(
+      () => cdp.eval(t3.player.sid, `(() => { const v = document.querySelector('video'); return v && v.currentTime >= 1292 ? v.currentTime : null; })()`),
+      12000,
+      250,
+      'ED skip to post-credits (~1295s)'
+    );
+    await sleep(1000);
+    const epIdxS8 = await cdp.eval(pageSid, `document.getElementById('selectEpisodes').selectedIndex`);
+    console.log(`  [PASS] S8E1 ED skipped to post-credits at ${afterEdPost.toFixed(1)}s, stayed on Ep idx=${epIdxS8}`);
+    assert.equal(epIdxS8, 0, 'Must NOT skip past post-credits scene to Ep 2!');
+    assert.ok(afterEdPost >= 1293 && afterEdPost <= 1308, `Unexpected post-credits time: ${afterEdPost}`);
+
+    // =========================================================================
+    // TEST 4: MHA Saison 3 VF — Ep 1 (VF language + OP Skip + Post-Credits Protection)
+    // =========================================================================
+    console.log('\n=== TEST 4: MHA Saison 3 VF — Ep 1 (VF + OP Skip + Post-Credits) ===');
+    const t4 = await openSeasonAndSelect('https://anime-sama.tv/catalogue/my-hero-academia/saison3/vf/', 0, false);
+    console.log('  Status chip:', t4.chip);
+    assert.ok(t4.chip.includes('OP') && t4.chip.includes('Post-générique'), `Expected OP + Post-générique on S3E1 VF: ${t4.chip}`);
+
+    await cdp.eval(
+      t4.player.sid,
+      `(() => { const v = document.querySelector('video'); v.currentTime = 37; v.play().catch(() => {}); })()`
+    );
+    const afterS3Op = await waitFor(
+      () => cdp.eval(t4.player.sid, `(() => { const v = document.querySelector('video'); return v && v.currentTime >= 125 ? v.currentTime : null; })()`),
+      12000,
+      250,
+      'S3E1 VF OP skip'
+    );
+    console.log(`  [PASS] S3E1 VF OP skipped to ${afterS3Op.toFixed(1)}s`);
+    assert.ok(afterS3Op >= 125.5 && afterS3Op <= 138, `Unexpected S3E1 VF post-OP time: ${afterS3Op}`);
+
+    // =========================================================================
+    // TEST 5: Non-MHA Anime (Jujutsu Kaisen S2) + Silent HLS Theme Learning + Season Offset
+    // =========================================================================
+    console.log('\n=== TEST 5: Non-MHA (Jujutsu Kaisen S2) + Silent Theme FP Learning + Season Offset ===');
+    const t5 = await openSeasonAndSelect('https://anime-sama.tv/catalogue/jujutsu-kaisen/saison2/vostfr/', 1, false); // Ep 2
+    console.log('  JJK S2E2 status chip:', t5.chip);
+    assert.ok(t5.chip.includes('OP') && t5.chip.includes('ED'), `Expected OP + ED on JJK S2E2: ${t5.chip}`);
+
+    // Start playing JJK S2E2 so silent HLS theme fingerprint learning triggers (~4.5s)
+    await cdp.eval(t5.player.sid, `document.querySelector('video')?.play().catch(() => {})`);
+    const extId = new URL(swTarget.url).hostname;
+    const { targetId: popTid } = await cdp.send('Target.createTarget', { url: `chrome-extension://${extId}/src/popup/popup.html` });
+    const popSid = await cdp.attach(popTid);
+
+    const learnedThemes = await waitFor(
+      () => cdp.eval(popSid, `(async () => { const s = (await chrome.storage.local.get('as_theme_fp_v1')).as_theme_fp_v1 || {}; const keys = Object.keys(s); return keys.length > 0 ? { keys, sampleLen: s[keys[0]]?.op?.[0]?.data?.length || s[keys[0]]?.ed?.[0]?.data?.length || 0 } : null; })()`),
+      15000,
+      500,
+      'silent HLS OP/ED theme fingerprint saved in storage'
+    );
+    console.log('  [PASS] Silent HLS OP/ED theme fingerprint learned & cached:', learnedThemes);
+    assert.ok(learnedThemes.sampleLen >= 128, 'Expected >=16 frames (128 values) in learned theme fingerprint');
+
+    // Test per-season offset (+5s) live broadcast to tracked Anime-Sama tab
+    await cdp.eval(popSid, `(async () => {
+      await chrome.runtime.sendMessage({ type: 'AS_SAVE_SEASON_OFFSET', seasonKey: 'jujutsu-kaisen:s2', offsetSec: 5 });
+    })()`);
+    await sleep(600);
+    const shiftedChip = await cdp.eval(pageSid, `document.getElementById('asStatusChip')?.textContent || ''`);
+    console.log('  [PASS] JJK S2E2 status chip after +5s season offset:', shiftedChip);
+    assert.notEqual(shiftedChip, t5.chip, 'Chip timestamps must shift immediately when season offset changes');
+    await cdp.send('Target.closeTarget', { targetId: popTid });
+
+    console.log('\nALL 5 LIVE HELIUM E2E TESTS (MHA S2/S3 VF/S6/S8 + JJK S2 + AUDIO THEME LEARNING + OFFSET) PASSED!');
+  } finally {
+    cdp?.close();
+    proc.kill('SIGTERM');
+    await sleep(400);
+    fs.rmSync(USER_DIR, { recursive: true, force: true });
+  }
+}
+
+main().catch((err) => {
+  console.error('\n[FAIL] E2E TEST FAILED:', err);
+  process.exit(1);
+});

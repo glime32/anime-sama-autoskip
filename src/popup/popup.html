@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anime-Sama AutoSkip</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="header">
+    <div class="brand">
+      <span class="brand-dot" id="brandDot"></span>
+      <span class="brand-title">Anime-Sama AutoSkip</span>
+    </div>
+    <label class="switch" title="Activer ou mettre en pause l'extension">
+      <input type="checkbox" id="opt-enabled">
+      <span class="slider"></span>
+    </label>
+  </header>
+
+  <section class="status-card" id="statusCard">
+    <div class="status-top">
+      <span class="status-title" id="statusTitle">Aucun onglet Anime-Sama actif</span>
+      <span class="status-badge" id="statusBadge" hidden></span>
+    </div>
+    <div class="status-meta" id="statusMeta"></div>
+    <div class="status-segments" id="statusSegments"></div>
+    <div class="offset-bar" id="offsetBar" hidden>
+      <span class="offset-label">Décalage : <strong id="offsetVal">0 s</strong></span>
+      <div class="offset-btns">
+        <button type="button" data-delta="-5">-5</button>
+        <button type="button" data-delta="-1">-1</button>
+        <button type="button" data-reset="1">0</button>
+        <button type="button" data-delta="1">+1</button>
+        <button type="button" data-delta="5">+5</button>
+      </div>
+    </div>
+  </section>
+
+  <main class="sections" id="settingsBody">
+    <section class="group">
+      <h2 class="group-title">Sauts</h2>
+
+      <div class="row">
+        <span class="row-label">Opening</span>
+        <div class="seg-control" data-setting="skipOpening">
+          <button type="button" data-val="auto">Auto</button>
+          <button type="button" data-val="button">Bouton</button>
+          <button type="button" data-val="off">Off</button>
+        </div>
+      </div>
+
+      <div class="row">
+        <span class="row-label">Ending</span>
+        <div class="seg-control" data-setting="skipEnding">
+          <button type="button" data-val="auto">Auto</button>
+          <button type="button" data-val="button">Bouton</button>
+          <button type="button" data-val="off">Off</button>
+        </div>
+      </div>
+
+      <div class="row">
+        <span class="row-label">Résumé au début</span>
+        <div class="seg-control" data-setting="skipRecap">
+          <button type="button" data-val="auto">Auto</button>
+          <button type="button" data-val="button">Bouton</button>
+          <button type="button" data-val="off">Off</button>
+        </div>
+      </div>
+
+      <label class="row check-row">
+        <span class="row-label">Protéger les scènes post-générique</span>
+        <input type="checkbox" class="chk" id="opt-protectPostCredits">
+      </label>
+
+      <label class="row check-row">
+        <span class="row-label">Comparaison audio des résumés</span>
+        <input type="checkbox" class="chk" id="opt-audioRecapDetection">
+      </label>
+
+      <label class="row check-row">
+        <span class="row-label">Reconnaissance audio OP/ED</span>
+        <input type="checkbox" class="chk" id="opt-audioThemeDetection">
+      </label>
+    </section>
+
+    <section class="group">
+      <h2 class="group-title">Transitions et préchargement</h2>
+
+      <label class="row check-row">
+        <span class="row-label">Enchaîner l'épisode suivant</span>
+        <input type="checkbox" class="chk" id="opt-autoNextEpisode">
+      </label>
+
+      <label class="row check-row">
+        <span class="row-label">Enchaîner la saison suivante</span>
+        <input type="checkbox" class="chk" id="opt-autoNextSeason">
+      </label>
+
+      <div class="row">
+        <label class="row-label inline-check">
+          <input type="checkbox" class="chk" id="opt-preloadNextEpisode">
+          <span>Précharger l'épisode suivant</span>
+        </label>
+        <select class="mini-select" id="opt-preloadLeadSeconds" title="Délai avant l'ending">
+          <option value="30">30 s</option>
+          <option value="45">45 s</option>
+          <option value="60">60 s</option>
+        </select>
+      </div>
+
+      <label class="row check-row">
+        <span class="row-label">Précharger l'après-opening (HLS)</span>
+        <input type="checkbox" class="chk" id="opt-preloadPostOpening">
+      </label>
+    </section>
+
+    <section class="group">
+      <h2 class="group-title">Conserver lors des transitions</h2>
+      <div class="grid-2">
+        <label class="tile-check">
+          <input type="checkbox" class="chk" id="opt-preserveVolume">
+          <span>Volume</span>
+        </label>
+        <label class="tile-check">
+          <input type="checkbox" class="chk" id="opt-preserveQuality">
+          <span>Qualité</span>
+        </label>
+        <label class="tile-check">
+          <input type="checkbox" class="chk" id="opt-preservePlayer">
+          <span>Lecteur</span>
+        </label>
+        <label class="tile-check">
+          <input type="checkbox" class="chk" id="opt-preserveFullscreen">
+          <span>Plein écran</span>
+        </label>
+      </div>
+    </section>
+
+    <section class="group">
+      <h2 class="group-title">Général</h2>
+      <label class="row check-row">
+        <span class="row-label">Afficher le bandeau d'annulation</span>
+        <input type="checkbox" class="chk" id="opt-showUndoToast">
+      </label>
+      <label class="row check-row">
+        <span class="row-label">Résolution auto hors My Hero Academia</span>
+        <input type="checkbox" class="chk" id="opt-enableOtherAnimes">
+      </label>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span class="hint"><span id="extVersion"></span> · F plein écran · U annuler</span>
+    <button type="button" class="link-btn" id="btnClearCache">Vider le cache</button>
+  </footer>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
