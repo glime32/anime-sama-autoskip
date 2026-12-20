@@ -3,11 +3,11 @@
  * (Vidmoly/ansembed, Uqload, VOE, Earnvids, VK, Video.js, Plyr, hls.js, HTML5 <video>).
  * Runs at document_start ONLY when embedded inside an anime-sama.* top-level page.
  *
- * Responsibilities:
- * 1. Observe HLS .m3u8 media playlists & prefetch post-OP segments (bounded 2-segment cache).
- * 2. Universal adapter across JWPlayer 8, Video.js, Plyr, hls.js, and HTML5 <video>.
- * 3. Silent MPEG-TS -> ADTS AAC -> 2 Hz 8-band Hann-FFT theme fingerprint extraction (once per season).
- * 4. Intercept fullscreen requests so the parent Anime-Sama container holds fullscreen across swaps.
+ * Design principles for rock-solid playback:
+ * - NEVER hijack or mock XMLHttpRequest/fetch segment responses (zero hls.js loader interference).
+ * - NEVER attach WebAudio createMediaElementSource() to the live <video> element (zero audio clock stall).
+ * - Post-OP HLS prefetch warms Chromium's native HTTP cache via clean read-only fetch().
+ * - Offline MPEG-TS -> ADTS AAC -> PCM FFT extraction runs completely detached from live playback.
  */
 (() => {
   'use strict';
@@ -22,17 +22,12 @@
   if (!isAnimeSamaTop) return;
 
   const CHANNEL = 'AS_PLAYER_MAIN';
-  const MAX_CACHED_SEGMENTS = 2;
-  const SEGMENT_TTL_MS = 28000;
   const FP_BANDS = 8;
   const FP_STEP_SEC = 0.5;
 
   let hlsSegments = []; // [{ url, start, end, duration }]
-  let lastPlaylistUrl = null;
   let pendingPrefetch = null;
-
-  const prefetchedSegments = new Map();
-  const prefetchInFlight = new Set();
+  const prefetchedUrls = new Set();
 
   let preserveFullscreenEnabled = true;
   let skipSiteIntroEnabled = true;
@@ -40,12 +35,24 @@
   let bypassFullscreenHook = false;
   let siteIntroStyleEl = null;
 
+  const origFetch = window.fetch ? window.fetch.bind(window) : null;
+  const origXhrOpen = XMLHttpRequest.prototype.open;
+  const origXhrSend = XMLHttpRequest.prototype.send;
+  const origReqFs = Element.prototype.requestFullscreen;
+  const origWebkitReqFs = Element.prototype.webkitRequestFullscreen;
+
+  function emitToController(event, payload) {
+    window.postMessage({ channel: CHANNEL, dir: 'from-main', event, payload }, '*');
+  }
+
+  // --- Vidmoly Anime-Sama 3s logo auto-skip ---
   function syncSiteIntroStyle() {
     if (skipSiteIntroEnabled) {
       if (!siteIntroStyleEl && document.head) {
         siteIntroStyleEl = document.createElement('style');
         siteIntroStyleEl.id = 'asHideSiteIntro';
-        siteIntroStyleEl.textContent = '.as-intro { opacity: 0 !important; pointer-events: none !important; transition: none !important; }';
+        siteIntroStyleEl.textContent =
+          '.as-intro { opacity: 0 !important; pointer-events: none !important; transition: none !important; }';
         document.head.appendChild(siteIntroStyleEl);
       }
     } else if (siteIntroStyleEl) {
@@ -56,7 +63,7 @@
 
   function clickSiteIntroSkipNow() {
     if (!skipSiteIntroEnabled) return false;
-    const btn = document.querySelector('.as-intro__skip, #skip-intro');
+    const btn = document.querySelector('.as-intro__skip');
     if (btn && typeof btn.click === 'function') {
       btn.click();
       emitToController('SITE_INTRO_SKIPPED', {});
@@ -65,9 +72,6 @@
     return false;
   }
 
-  // Vidmoly's anime-sama-intro-v7.js dispatches 'animeSamaIntroStart' synchronously inside begin(),
-  // then attaches the click listener to .as-intro__skip at the end of begin().
-  // Clicking via setTimeout(..., 0) runs immediately after begin() finishes -> < 1 ms, zero flash, mute restored cleanly!
   window.addEventListener('animeSamaIntroStart', () => {
     emitToController('SITE_INTRO_STATE', { active: true });
     if (!skipSiteIntroEnabled) return;
@@ -83,29 +87,7 @@
     emitToController('SITE_INTRO_STATE', { active: false });
   });
 
-  const origFetch = window.fetch ? window.fetch.bind(window) : null;
-  const origXhrOpen = XMLHttpRequest.prototype.open;
-  const origXhrSend = XMLHttpRequest.prototype.send;
-  const origReqFs = Element.prototype.requestFullscreen;
-  const origWebkitReqFs = Element.prototype.webkitRequestFullscreen;
-
-  function emitToController(event, payload) {
-    window.postMessage({ channel: CHANNEL, dir: 'from-main', event, payload }, '*');
-  }
-
-  function pruneSegmentCache() {
-    const now = Date.now();
-    for (const [k, v] of prefetchedSegments.entries()) {
-      if (now - v.ts > SEGMENT_TTL_MS) {
-        prefetchedSegments.delete(k);
-      }
-    }
-    while (prefetchedSegments.size > MAX_CACHED_SEGMENTS) {
-      const oldest = prefetchedSegments.keys().next().value;
-      prefetchedSegments.delete(oldest);
-    }
-  }
-
+  // --- Passive HLS .m3u8 playlist observation (read-only, never alters responses!) ---
   function parseMediaPlaylist(text, playlistUrl) {
     if (!text || !text.includes('#EXTINF:')) return;
     const lines = text.split(/\r?\n/);
@@ -124,16 +106,13 @@
           const absUrl = new URL(line, playlistUrl).href;
           segs.push({ url: absUrl, start: cursor, end: cursor + pendingDur, duration: pendingDur });
           cursor += pendingDur;
-        } catch {
-          // ignore malformed URI
-        }
+        } catch {}
         pendingDur = null;
       }
     }
 
     if (segs.length > 5) {
       hlsSegments = segs;
-      lastPlaylistUrl = playlistUrl;
       emitToController('HLS_PLAYLIST_READY', {
         segmentCount: segs.length,
         totalDuration: Math.round(cursor * 100) / 100
@@ -189,62 +168,53 @@
           }
         }
       }
-    } catch {
-      // ignore discovery errors
-    }
+    } catch {}
     return false;
   }
 
+  // Pure native HTTP cache warming (zero XHR monkey-patching, zero RAM retained!)
   async function prefetchSegmentsAt(targetSec, count = 2) {
-    if (!origFetch || !Number.isFinite(targetSec)) {
-      return { ok: false, reason: 'invalid_target' };
-    }
-    if (hlsSegments.length === 0) {
-      await discoverPlaylistFromPerformance();
-    }
+    if (!origFetch || !Number.isFinite(targetSec)) return;
+    if (hlsSegments.length === 0) await discoverPlaylistFromPerformance();
     if (hlsSegments.length === 0) {
       pendingPrefetch = { time: targetSec, count };
-      return { ok: false, reason: 'queued_until_playlist' };
+      return;
     }
-    pruneSegmentCache();
 
     const startIdx = hlsSegments.findIndex((s) => s.end > Math.max(0, targetSec - 0.5));
-    if (startIdx < 0) return { ok: false, reason: 'out_of_range' };
+    if (startIdx < 0) return;
 
-    const targets = hlsSegments.slice(startIdx, startIdx + Math.min(count, MAX_CACHED_SEGMENTS));
+    const targets = hlsSegments.slice(startIdx, startIdx + Math.min(count, 2));
     let fetched = 0;
     let totalBytes = 0;
 
     await Promise.all(
       targets.map(async (seg) => {
-        if (prefetchedSegments.has(seg.url) || prefetchInFlight.has(seg.url)) {
+        if (prefetchedUrls.has(seg.url)) {
           fetched++;
           return;
         }
-        prefetchInFlight.add(seg.url);
+        prefetchedUrls.add(seg.url);
         try {
-          const resp = await origFetch(seg.url);
+          const resp = await origFetch(seg.url, { cache: 'default' });
           if (!resp.ok) return;
           const buf = await resp.arrayBuffer();
-          const contentType = resp.headers.get('content-type') || 'video/mp2t';
-          pruneSegmentCache();
-          prefetchedSegments.set(seg.url, { buffer: buf, contentType, ts: Date.now() });
           fetched++;
           totalBytes += buf.byteLength;
-        } catch {
-          // Player will fetch normally on seek
-        } finally {
-          prefetchInFlight.delete(seg.url);
-        }
+          // Immediately let buf be GC'd — Chromium's native HTTP cache now holds the segment!
+        } catch {}
       })
     );
 
-    const result = { ok: fetched > 0, targetSec, segmentsPrefetched: fetched, bytes: totalBytes };
-    emitToController('PREFETCH_RESULT', result);
-    return result;
+    emitToController('PREFETCH_RESULT', {
+      ok: fetched > 0,
+      targetSec,
+      segmentsPrefetched: fetched,
+      bytes: totalBytes
+    });
   }
 
-  // --- Silent MPEG-TS -> ADTS AAC -> 2 Hz 8-band Hann-FFT Theme Fingerprint Extractor ---
+  // --- Offline MPEG-TS -> ADTS AAC -> 2 Hz 8-band Hann-FFT Extractor (0 impact on live <video>!) ---
   function extractAdtsAacFromTs(buffer) {
     const bytes = new Uint8Array(buffer);
     const len = bytes.length;
@@ -336,7 +306,6 @@
     return out.buffer;
   }
 
-  // Fast 1024-point in-place radix-2 FFT matching AnalyserNode's 8 log bands (80..4200 Hz)
   function computePcmFingerprint(audioBuffer, skipSec, takeSec) {
     const N = 1024;
     const sr = audioBuffer.sampleRate || 44100;
@@ -363,7 +332,6 @@
         im[i] = 0;
       }
 
-      // Bit-reversal permutation
       for (let i = 1, j = 0; i < N; i++) {
         let bit = N >> 1;
         for (; j & bit; bit >>= 1) j ^= bit;
@@ -372,7 +340,6 @@
           const tr = re[i]; re[i] = re[j]; re[j] = tr;
         }
       }
-      // Cooley-Tukey butterflies
       for (let len = 2; len <= N; len <<= 1) {
         const ang = (-2 * Math.PI) / len;
         const wRe = Math.cos(ang);
@@ -414,24 +381,27 @@
     return data;
   }
 
-  async function extractThemeFingerprint({ kind, startSec, endSec, tag }) {
-    if (!origFetch || !Number.isFinite(startSec) || !Number.isFinite(endSec)) return;
+  async function extractOfflineAudioFingerprint(startSec, durationSec, maxSegments = 2) {
+    if (!origFetch || !Number.isFinite(startSec) || !Number.isFinite(durationSec) || durationSec <= 0) return null;
     if (hlsSegments.length === 0) await discoverPlaylistFromPerformance();
-    if (hlsSegments.length === 0) return;
+    if (hlsSegments.length === 0) return null;
 
-    const startIdx = hlsSegments.findIndex((s) => s.end > startSec + 0.2);
-    if (startIdx < 0) return;
+    const startIdx = hlsSegments.findIndex((s) => s.end > Math.max(0, startSec + 0.1));
+    if (startIdx < 0) return null;
 
-    // Fetch 2 segments (~20s) starting at theme start
-    const segs = hlsSegments.slice(startIdx, startIdx + 2);
-    if (segs.length === 0) return;
+    const segs = [];
+    for (let i = startIdx; i < hlsSegments.length && segs.length < maxSegments; i++) {
+      segs.push(hlsSegments[i]);
+      if (hlsSegments[i].end >= startSec + durationSec) break;
+    }
+    if (segs.length === 0) return null;
 
     try {
       const aacBuffers = [];
       let totalAac = 0;
       for (const seg of segs) {
-        const resp = await origFetch(seg.url);
-        if (!resp.ok) return;
+        const resp = await origFetch(seg.url, { cache: 'default' });
+        if (!resp.ok) return null;
         const tsBuf = await resp.arrayBuffer();
         const aac = extractAdtsAacFromTs(tsBuf);
         if (aac) {
@@ -439,7 +409,7 @@
           totalAac += aac.byteLength;
         }
       }
-      if (totalAac < 2048) return;
+      if (totalAac < 2048) return null;
 
       const merged = new Uint8Array(totalAac);
       let pos = 0;
@@ -449,60 +419,30 @@
       }
 
       const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      const tmpCtx = OfflineCtx ? new OfflineCtx(1, 44100, 44100) : AudioCtx ? new AudioCtx() : null;
-      if (!tmpCtx) return;
-
+      if (!OfflineCtx) return null;
+      const tmpCtx = new OfflineCtx(1, 44100, 44100);
       const decoded = await tmpCtx.decodeAudioData(merged.buffer.slice(0));
-      if (typeof tmpCtx.close === 'function') tmpCtx.close().catch(() => {});
 
-      const segStartTime = segs[0].start;
-      const skipInsideDecoded = Math.max(0, startSec - segStartTime);
-      const fpData = computePcmFingerprint(decoded, skipInsideDecoded, 20);
-      if (fpData.length >= FP_BANDS * 16) {
-        emitToController('THEME_FP_EXTRACTED', {
-          kind,
-          fingerprint: {
-            tag: tag || `${kind}-${Math.round(endSec - startSec)}`,
-            stepSec: FP_STEP_SEC,
-            bands: FP_BANDS,
-            offsetFromThemeStart: 0,
-            themeDuration: Math.round((endSec - startSec) * 100) / 100,
-            data: fpData
-          }
-        });
-      }
+      const skipInside = Math.max(0, startSec - segs[0].start);
+      const data = computePcmFingerprint(decoded, skipInside, durationSec);
+      if (data.length < FP_BANDS * 12) return null;
+
+      return {
+        startSec: Math.round(startSec * 100) / 100,
+        endSec: Math.round((startSec + (data.length / FP_BANDS) * FP_STEP_SEC) * 100) / 100,
+        stepSec: FP_STEP_SEC,
+        bands: FP_BANDS,
+        data
+      };
     } catch {
-      // Non-TS or encrypted stream — skip silently
+      return null;
     }
   }
 
-  function consumePrefetchedSegment(url) {
-    pruneSegmentCache();
-    const hit = prefetchedSegments.get(url);
-    if (!hit) return null;
-    prefetchedSegments.delete(url);
-    emitToController('PREFETCH_HIT', { url, bytes: hit.buffer.byteLength });
-    return hit;
-  }
-
-  // --- Lightweight fetch hook ---
+  // --- Passive read-only .m3u8 listeners (NEVER alters any network request or response!) ---
   if (origFetch) {
     window.fetch = function (input, init) {
       const url = typeof input === 'string' ? input : input?.url || '';
-      if (url && prefetchedSegments.size > 0) {
-        const hit = consumePrefetchedSegment(url);
-        if (hit) {
-          return Promise.resolve(
-            new Response(hit.buffer, {
-              status: 200,
-              statusText: 'OK',
-              headers: { 'Content-Type': hit.contentType }
-            })
-          );
-        }
-      }
-
       const promise = origFetch(input, init);
       if (url && /\.m3u8(\?|$)/i.test(url) && !/iframes/i.test(url)) {
         promise
@@ -516,7 +456,6 @@
     };
   }
 
-  // --- Lightweight XHR hook ---
   XMLHttpRequest.prototype.open = function (method, url, ...rest) {
     try {
       this.__asUrl = typeof url === 'string' ? new URL(url, location.href).href : '';
@@ -529,35 +468,6 @@
 
   XMLHttpRequest.prototype.send = function (body) {
     const url = this.__asUrl || '';
-
-    if (this.__asMethod === 'GET' && url && prefetchedSegments.size > 0) {
-      const hit = consumePrefetchedSegment(url);
-      if (hit) {
-        const xhr = this;
-        queueMicrotask(() => {
-          try {
-            Object.defineProperty(xhr, 'readyState', { configurable: true, value: 4 });
-            Object.defineProperty(xhr, 'status', { configurable: true, value: 200 });
-            Object.defineProperty(xhr, 'statusText', { configurable: true, value: 'OK' });
-            Object.defineProperty(xhr, 'responseURL', { configurable: true, value: url });
-            Object.defineProperty(xhr, 'response', { configurable: true, value: hit.buffer });
-            xhr.getResponseHeader = (name) =>
-              String(name || '').toLowerCase() === 'content-type' ? hit.contentType : null;
-            xhr.getAllResponseHeaders = () => `content-type: ${hit.contentType}\r\n`;
-            if (typeof xhr.onreadystatechange === 'function') xhr.onreadystatechange(new Event('readystatechange'));
-            xhr.dispatchEvent(new Event('readystatechange'));
-            if (typeof xhr.onload === 'function') xhr.onload(new ProgressEvent('load', { loaded: hit.buffer.byteLength, total: hit.buffer.byteLength }));
-            xhr.dispatchEvent(new ProgressEvent('load', { loaded: hit.buffer.byteLength, total: hit.buffer.byteLength }));
-            if (typeof xhr.onloadend === 'function') xhr.onloadend(new ProgressEvent('loadend', { loaded: hit.buffer.byteLength, total: hit.buffer.byteLength }));
-            xhr.dispatchEvent(new ProgressEvent('loadend', { loaded: hit.buffer.byteLength, total: hit.buffer.byteLength }));
-          } catch {
-            origXhrSend.call(xhr, body);
-          }
-        });
-        return;
-      }
-    }
-
     if (this.__asMethod === 'GET' && url && /\.m3u8(\?|$)/i.test(url) && !/iframes/i.test(url)) {
       this.addEventListener(
         'load',
@@ -565,21 +475,15 @@
           try {
             if (this.status >= 200 && this.status < 300) {
               let txt = null;
-              if (this.responseType === '' || this.responseType === 'text') {
-                txt = this.responseText;
-              } else if (this.response instanceof ArrayBuffer) {
-                txt = new TextDecoder('utf-8').decode(this.response);
-              }
+              if (this.responseType === '' || this.responseType === 'text') txt = this.responseText;
+              else if (this.response instanceof ArrayBuffer) txt = new TextDecoder('utf-8').decode(this.response);
               if (txt) parseMediaPlaylist(txt, this.responseURL || url);
             }
-          } catch {
-            // ignore
-          }
+          } catch {}
         },
         { once: true }
       );
     }
-
     return origXhrSend.call(this, body);
   };
 
@@ -694,40 +598,30 @@
         return out;
       } catch {}
     }
-
     return [];
   }
 
   function applyQualityHeight(targetHeight) {
     if (!targetHeight || !Number.isFinite(targetHeight)) return false;
 
-    // 1. JWPlayer 8
     const jw = getJwPlayer();
     if (jw && typeof jw.setCurrentQuality === 'function') {
       const levels = getQualityLevels().filter((l) => l.height > 0);
       if (levels.length > 0) {
         levels.sort((a, b) => Math.abs(a.height - targetHeight) - Math.abs(b.height - targetHeight));
-        try {
-          jw.setCurrentQuality(levels[0].index);
-          return true;
-        } catch {}
+        try { jw.setCurrentQuality(levels[0].index); return true; } catch {}
       }
     }
 
-    // 2. hls.js direct
     const hls = getHlsJsInstance();
     if (hls && Array.isArray(hls.levels) && hls.levels.length > 0) {
       const levels = hls.levels.map((l, idx) => ({ index: idx, height: Number(l.height) || 0 })).filter((l) => l.height > 0);
       if (levels.length > 0) {
         levels.sort((a, b) => Math.abs(a.height - targetHeight) - Math.abs(b.height - targetHeight));
-        try {
-          hls.currentLevel = levels[0].index;
-          return true;
-        } catch {}
+        try { hls.currentLevel = levels[0].index; return true; } catch {}
       }
     }
 
-    // 3. Video.js qualityLevels plugin
     const vjs = getVideoJsPlayer();
     if (vjs && typeof vjs.qualityLevels === 'function') {
       try {
@@ -817,16 +711,27 @@
       case 'SEEK': {
         const t = Number(payload?.time);
         if (!Number.isFinite(t) || t < 0) break;
+        const wasPlaying = video ? !video.paused : true;
         if (jw && typeof jw.seek === 'function') {
-          try { jw.seek(t); break; } catch {}
+          try { jw.seek(t); } catch { if (video) video.currentTime = t; }
+        } else if (vjs && typeof vjs.currentTime === 'function') {
+          try { vjs.currentTime(t); } catch { if (video) video.currentTime = t; }
+        } else if (plyr) {
+          try { plyr.currentTime = t; } catch { if (video) video.currentTime = t; }
+        } else if (video) {
+          video.currentTime = t;
         }
-        if (vjs && typeof vjs.currentTime === 'function') {
-          try { vjs.currentTime(t); break; } catch {}
+        if (wasPlaying && payload?.keepPlaying !== false) {
+          setTimeout(() => {
+            const v = getVideoEl();
+            if (v && v.paused && !document.querySelector('.as-intro:not(.is-leaving)')) {
+              if (jw && typeof jw.play === 'function') {
+                try { jw.play(true); return; } catch {}
+              }
+              v.play().catch(() => {});
+            }
+          }, 350);
         }
-        if (plyr) {
-          try { plyr.currentTime = t; break; } catch {}
-        }
-        if (video) video.currentTime = t;
         break;
       }
 
@@ -894,7 +799,30 @@
       }
 
       case 'EXTRACT_THEME_FP': {
-        extractThemeFingerprint(payload || {});
+        const { kind, startSec, endSec, tag } = payload || {};
+        const fp = await extractOfflineAudioFingerprint(startSec, 20, 2);
+        if (fp) {
+          emitToController('THEME_FP_EXTRACTED', {
+            kind,
+            fingerprint: {
+              tag: tag || `${kind}-${Math.round(endSec - startSec)}`,
+              stepSec: fp.stepSec,
+              bands: fp.bands,
+              offsetFromThemeStart: 0,
+              themeDuration: Math.round((endSec - startSec) * 100) / 100,
+              data: fp.data
+            }
+          });
+        }
+        break;
+      }
+
+      case 'EXTRACT_RECAP_RANGE_FP': {
+        const { role, startSec, durationSec, maxSegments } = payload || {};
+        const fp = await extractOfflineAudioFingerprint(startSec, durationSec, maxSegments || 4);
+        if (fp) {
+          emitToController('RECAP_RANGE_FP_EXTRACTED', { role, fingerprint: fp });
+        }
         break;
       }
 
@@ -923,9 +851,7 @@
       case 'FALLBACK_NATIVE_FULLSCREEN': {
         if (pendingFsTarget && origReqFs) {
           bypassFullscreenHook = true;
-          try {
-            origReqFs.apply(pendingFsTarget, pendingFsArgs || []);
-          } catch {} finally {
+          try { origReqFs.apply(pendingFsTarget, pendingFsArgs || []); } catch {} finally {
             bypassFullscreenHook = false;
             pendingFsTarget = null;
             pendingFsArgs = null;
@@ -939,11 +865,9 @@
     }
   });
 
-  // Release bounded buffers immediately on iframe unload to prevent memory buildup across binge sessions
   window.addEventListener('pagehide', () => {
     clearInterval(hookTimer);
-    prefetchedSegments.clear();
-    prefetchInFlight.clear();
+    prefetchedUrls.clear();
     hlsSegments = [];
     pendingPrefetch = null;
   });

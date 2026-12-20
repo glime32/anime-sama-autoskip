@@ -120,12 +120,25 @@ export function parseAnimeSkipTimeline(episode, actualDuration) {
     }
   }
 
+  // Mid-episode eyecatch / intermission ("Transition" in Anime-Skip, typically 4-16s in middle of episode)
+  const intermissions = chapters
+    .filter(
+      (c) =>
+        /^Transition$/i.test(c.type) &&
+        c.end - c.start >= 3 &&
+        c.end - c.start <= 20 &&
+        c.start >= actualDuration * 0.18 &&
+        c.end <= actualDuration * 0.85
+    )
+    .map((c) => ({ start: c.start, end: c.end, source: 'anime-skip' }));
+
   return {
     brandingOffset,
     baseDuration,
     chapters,
     intro: introChap ? { start: introChap.start, end: introChap.end, source: 'anime-skip', epLen: baseDuration - brandingOffset } : null,
     recap: recapChap ? { start: recapChap.start, end: recapChap.end, source: 'anime-skip' } : null,
+    intermissions,
     credits: creditsChap ? { start: creditsChap.start, end: creditsChap.end, source: 'anime-skip', epLen: baseDuration - brandingOffset } : null,
     postCredits: postCreditsChap ? { start: postCreditsChap.start, end: postCreditsChap.end, source: 'anime-skip', explicit: true } : null,
     preview: previewChap ? { start: previewChap.start, end: previewChap.end, source: 'anime-skip' } : null
@@ -287,6 +300,9 @@ export function fuseTimestamps({
   const alignedAs = asTimeline
     ? {
         recap: shiftSeg(asTimeline.recap, anchorDelta, duration),
+        intermissions: (asTimeline.intermissions || [])
+          .map((seg) => shiftSeg(seg, anchorDelta, duration))
+          .filter((seg) => seg && seg.end - seg.start >= 3),
         credits: shiftSeg(asTimeline.credits, anchorDelta, duration),
         postCredits: shiftSeg(asTimeline.postCredits, anchorDelta, duration),
         preview: shiftSeg(asTimeline.preview, anchorDelta, duration)
@@ -424,10 +440,13 @@ export function fuseTimestamps({
     return { ...seg, start: s, end: e };
   };
 
+  const intermissions = (alignedAs?.intermissions || []).map((seg) => applyOff(seg));
+
   return {
     duration: round2(duration),
     recap: applyOff(recap),
     opening: applyOff(opening),
+    intermissions,
     ending: applyOff(ending),
     postCredits: applyOff(postCredits),
     preview: preview ? applyOff({ start: preview.start, end: preview.end, source: preview.source }) : null,

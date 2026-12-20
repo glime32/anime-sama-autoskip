@@ -123,6 +123,9 @@ function renderTabStatus(status) {
 
   if (ts?.recap) addTag(`Résumé ${fmtTime(ts.recap.start)}–${fmtTime(ts.recap.end)}`);
   if (ts?.opening) addTag(`OP ${fmtTime(ts.opening.start)}–${fmtTime(ts.opening.end)}`);
+  if (ts?.intermissions?.length) {
+    ts.intermissions.forEach((im) => addTag(`Mid ${fmtTime(im.start)}–${fmtTime(im.end)}`));
+  }
   if (ts?.ending) addTag(`ED ${fmtTime(ts.ending.start)}–${fmtTime(ts.ending.end)}`);
   if (ts?.postCredits) addTag('Post-générique protégé', 'post');
   if (!ts?.opening && !ts?.ending && !ts?.recap) {

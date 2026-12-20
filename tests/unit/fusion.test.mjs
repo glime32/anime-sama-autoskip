@@ -214,3 +214,34 @@ test('MHA S1E1 protects series premiere cold open from bogus IntroDB recap & S1E
   assert.equal(fused9.opening.start, 0.1);
   assert.equal(fused9.opening.end, 90.4);
 });
+
+test('Extracts and anchor-aligns mid-episode Intermission (Transition) from Anime-Skip', () => {
+  const s1e9 = resolveEpisodeDescriptor({
+    pathname: '/catalogue/my-hero-academia/saison1/vostfr/',
+    episodeIndex: 8,
+    episodeLabel: 'Episode 9'
+  });
+  const fused = fuseTimestamps({
+    actualDuration: 1456,
+    descriptor: s1e9,
+    introDb: {
+      intro: { start_sec: 0.1, end_sec: 90.4, confidence: 1, submission_count: 1 },
+      outro: { start_sec: 1350.6, end_sec: 1440.6, confidence: 1, submission_count: 1 }
+    },
+    animeSkipEpisode: {
+      baseDuration: 1464,
+      timestamps: [
+        { at: 0, type: { name: 'Branding' } },
+        { at: 8.7, type: { name: 'Intro' } },
+        { at: 98.7, type: { name: 'Canon' } },
+        { at: 804.6, type: { name: 'Transition' } },
+        { at: 812.5, type: { name: 'Canon' } },
+        { at: 1358.6, type: { name: 'Credits' } },
+        { at: 1448.6, type: { name: 'Preview' } }
+      ]
+    }
+  });
+  assert.equal(fused.intermissions.length, 1);
+  assert.ok(fused.intermissions[0].start >= 795 && fused.intermissions[0].start <= 797);
+  assert.ok(fused.intermissions[0].end >= 803 && fused.intermissions[0].end <= 805);
+});

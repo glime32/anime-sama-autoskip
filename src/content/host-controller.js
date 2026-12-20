@@ -58,6 +58,17 @@
   let promptEl = null;
   let cornerFsBtn = null;
   let statusChipEl = null;
+  let mouseIdleTimer = null;
+
+  function markMouseActive() {
+    const container = getPlayerContainer();
+    if (!container) return;
+    container.classList.add('as-user-active');
+    if (mouseIdleTimer) clearTimeout(mouseIdleTimer);
+    mouseIdleTimer = setTimeout(() => {
+      container.classList.remove('as-user-active');
+    }, 2000);
+  }
 
   // Pending host-main bridge RPCs
   let reqSeq = 1;
@@ -160,6 +171,11 @@
         e.stopPropagation();
         toggleHostFullscreen(true);
       });
+      container.addEventListener('mousemove', markMouseActive, { passive: true });
+      container.addEventListener('mouseleave', () => {
+        if (mouseIdleTimer) clearTimeout(mouseIdleTimer);
+        container.classList.remove('as-user-active');
+      });
       container.appendChild(cornerFsBtn);
     }
 
@@ -196,6 +212,7 @@
     const parts = [];
     if (currentTimestamps?.recap) parts.push(`Rés ${formatTime(currentTimestamps.recap.end)}`);
     if (currentTimestamps?.opening) parts.push(`OP ${formatTime(currentTimestamps.opening.start)}`);
+    if (currentTimestamps?.intermissions?.length) parts.push(`Mid ${formatTime(currentTimestamps.intermissions[0].start)}`);
     if (currentTimestamps?.ending) parts.push(`ED ${formatTime(currentTimestamps.ending.start)}`);
     if (currentTimestamps?.postCredits) parts.push('Post-générique');
     if (preloadState?.ready) parts.push('Suivant prêt');
@@ -679,8 +696,14 @@
         showUndoToast(payload?.label || 'Segment passé', {
           kind: payload?.kind,
           from: payload?.from,
-          to: payload?.to
+          to: payload?.to,
+          intermissionIndex: payload?.intermissionIndex
         });
+        break;
+      }
+
+      case 'USER_MOUSE_ACTIVE': {
+        markMouseActive();
         break;
       }
 

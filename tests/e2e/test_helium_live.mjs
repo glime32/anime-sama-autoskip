@@ -483,7 +483,44 @@ async function main() {
     assert.ok(s1e9AfterOp >= 89 && s1e9AfterOp <= 100, `Expected post-OP ~90.5s, got ${s1e9AfterOp}`);
     assert.equal(introOverlayStillThere, false, 'Vidmoly Anime-Sama logo overlay must not block playback!');
 
-    console.log('\nALL 6 LIVE HELIUM E2E TESTS PASSED!');
+    // Verify smooth 1.0x continuous playback past t=150s (proves zero WebAudio clock stall / zero black screen!)
+    await cdp.eval(s1e9Player.sid, `(() => { const v = document.querySelector('video'); v.currentTime = 150; v.play().catch(()=>{}); })()`);
+    await waitFor(
+      () => cdp.eval(s1e9Player.sid, `(() => { const v = document.querySelector('video'); return v && !v.paused && v.readyState >= 3 && v.currentTime >= 150 ? v.currentTime : null; })()`),
+      10000,
+      200,
+      'video playing smoothly at 150s'
+    );
+    const tStartPlay = await cdp.eval(s1e9Player.sid, `document.querySelector('video').currentTime`);
+    await sleep(4500);
+    const playHealth = await cdp.eval(s1e9Player.sid, `(() => { const v = document.querySelector('video'); return { ct: v.currentTime, paused: v.paused, rs: v.readyState, w: v.videoWidth, h: v.videoHeight }; })()`);
+    const advanced = playHealth.ct - tStartPlay;
+    console.log(`  [PASS] Smooth continuous playback check (4.5s real -> +${advanced.toFixed(2)}s video):`, playHealth);
+    assert.ok(advanced >= 3.6 && advanced <= 5.6, `Stuttered playback! Expected ~4.5s advance, got ${advanced.toFixed(2)}s`);
+    assert.equal(playHealth.paused, false, 'Video unexpectedly paused!');
+    assert.ok(playHealth.w >= 640 && playHealth.rs >= 3, `Black screen / unready video: ${JSON.stringify(playHealth)}`);
+
+    // Verify mid-episode Intermission (Eyecatch) auto-skip on S1E9 (Mid 13:16 = ~796s -> ~804s)
+    assert.ok(s1e9ChipStable.includes('Mid '), `Expected Intermission (Mid) in chip: ${s1e9ChipStable}`);
+    await cdp.eval(s1e9Player.sid, `document.querySelector('video').currentTime = 796.5`);
+    const afterMid = await waitFor(
+      () => cdp.eval(s1e9Player.sid, `(() => { const v = document.querySelector('video'); return v && v.currentTime >= 803 ? v.currentTime : null; })()`),
+      10000,
+      200,
+      'Intermission eyecatch auto-skip (~796s -> ~804s)'
+    );
+    console.log(`  [PASS] Mid-episode Intermission skipped to ${afterMid.toFixed(2)}s!`);
+    assert.ok(afterMid >= 803 && afterMid <= 812, `Unexpected post-intermission time: ${afterMid}`);
+
+    // Verify corner fullscreen button hides automatically when mouse is idle (> 2s)
+    await cdp.eval(pageSid, `document.querySelector('.ct-lecteur')?.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))`);
+    const fsActiveOpacity = await cdp.eval(pageSid, `getComputedStyle(document.getElementById('asCornerFsBtn')).opacity`);
+    await sleep(2400);
+    const fsIdleOpacity = await cdp.eval(pageSid, `getComputedStyle(document.getElementById('asCornerFsBtn')).opacity`);
+    console.log(`  [PASS] Corner fullscreen button opacity: active=${fsActiveOpacity} -> idle=${fsIdleOpacity}`);
+    assert.equal(fsIdleOpacity, '0', 'Corner fullscreen button MUST hide completely when mouse is idle!');
+
+    console.log('\nALL 6 LIVE HELIUM E2E TESTS (INCLUDING CONTINUOUS PLAYBACK, INTERMISSION & IDLE-HIDE FS) PASSED!');
   } finally {
     cdp?.close();
     proc.kill('SIGTERM');
