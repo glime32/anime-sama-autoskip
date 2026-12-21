@@ -107,6 +107,7 @@ async function main() {
       '--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
       '--no-first-run',
       '--no-default-browser-check',
+      '--mute-audio',
       '--autoplay-policy=no-user-gesture-required',
       '--window-size=1280,720',
       'https://anime-sama.tv/catalogue/my-hero-academia/saison2/vostfr/'
@@ -616,8 +617,8 @@ async function main() {
   } finally {
     cdp?.close();
     proc.kill('SIGTERM');
-    await sleep(400);
-    fs.rmSync(USER_DIR, { recursive: true, force: true });
+    await sleep(500);
+    fs.rmSync(USER_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
 
