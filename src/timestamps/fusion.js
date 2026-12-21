@@ -219,12 +219,14 @@ export function parseAnimeSkipTimeline(episode, actualDuration) {
     }
   }
 
-  // Rich chapter-complete timeline indicator: >= 5 chapters with Intro + Credits matching real video length (<= 6s diff)
+  // Rich chapter-complete timeline: >= 5 chapters with Intro + Credits aligned with real video
+  // (<= 15s total diff handles Crunchyroll's 10s trailing sponsor/outro card after Preview!)
   const isRichVerified = Boolean(
     chapters.length >= 5 &&
     introChap &&
     creditsChap &&
-    durationDiff <= 6.5
+    durationDiff <= 15 &&
+    creditsChap.end <= actualDuration + 4
   );
 
   return {
@@ -508,9 +510,9 @@ export function fuseTimestamps({
     };
   }
 
-  // --- 4. Post-Credits Scene Protection ---
+  // --- 4. Post-Credits Scene Protection & Next-Episode Preview ---
   let postCredits = null;
-  const preview = alignedAs?.preview || null;
+  let preview = alignedAs?.preview || null;
 
   if (ending) {
     const remainingAfterEd = round2(Math.max(0, duration - ending.end));
@@ -541,6 +543,26 @@ export function fuseTimestamps({
         remaining: remainingAfterEd,
         source: 'duration-protection'
       };
+    }
+
+    // If DB omitted the "Preview" ("Prochain épisode") chapter on an episode with post-credits
+    // (e.g. MHA S2E13), estimate preview start using the series' known preview length so users
+    // never have to sit through the 30s "Prochain épisode" spoiler preview!
+    if (
+      postCredits &&
+      !preview &&
+      Number.isFinite(descriptor?.standardPreviewLength) &&
+      descriptor.standardPreviewLength >= 10
+    ) {
+      const estStart = round2(duration - descriptor.standardPreviewLength);
+      if (estStart > postCredits.start + 10 && estStart < duration - 5) {
+        preview = {
+          start: estStart,
+          end: round2(duration),
+          source: 'estimated-preview',
+          estimated: true
+        };
+      }
     }
   }
 
@@ -616,7 +638,14 @@ export function fuseTimestamps({
     intermissions,
     ending: applyOff(ending),
     postCredits: applyOff(postCredits),
-    preview: preview ? applyOff({ start: preview.start, end: preview.end, source: preview.source }) : null,
+    preview: preview
+      ? applyOff({
+          start: preview.start,
+          end: preview.end,
+          source: preview.source,
+          ...(preview.estimated ? { estimated: true } : {})
+        })
+      : null,
     meta: {
       anchorDelta,
       brandingOffset: asTimeline?.brandingOffset || 0,

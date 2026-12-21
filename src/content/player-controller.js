@@ -686,19 +686,36 @@
       }
     }
 
-    // 7. Post-Credits Scene Finished -> Launch Next Episode
-    if (episodeSettled && ts.postCredits && !guards.postCreditsNextTriggered && settings.autoNextEpisode && (state.hasNextEpisode || state.hasNextSeason)) {
-      const postEnd = ts.preview?.start || ts.postCredits.end;
-      if (ts.postCredits.explicit && Number.isFinite(postEnd) && postEnd > ts.postCredits.start + 3) {
-        if (t >= postEnd) {
+    // 7. Next-Episode Preview ("Prochain épisode") Skip & Post-Credits Scene Finished -> Launch Next Episode
+    if (
+      episodeSettled &&
+      !guards.postCreditsNextTriggered &&
+      settings.autoNextEpisode &&
+      settings.skipEnding !== 'off' &&
+      (state.hasNextEpisode || state.hasNextSeason)
+    ) {
+      const hasUsablePreview = Boolean(
+        ts.preview &&
+        Number.isFinite(ts.preview.start) &&
+        (!ts.preview.estimated || state.hasNextEpisode)
+      );
+      if (hasUsablePreview && t >= ts.preview.start - 0.2) {
+        guards.postCreditsNextTriggered = true;
+        triggerNextEpisode('preview_start');
+        return;
+      }
+      if (ts.postCredits) {
+        if (ts.postCredits.explicit && Number.isFinite(ts.postCredits.end) && ts.postCredits.end > ts.postCredits.start + 3) {
+          if (t >= ts.postCredits.end) {
+            guards.postCreditsNextTriggered = true;
+            triggerNextEpisode('post_credits_finished');
+            return;
+          }
+        } else if (!ts.postCredits.explicit && !hasUsablePreview && t >= ts.postCredits.start + 4 && dur - t <= 1.2) {
           guards.postCreditsNextTriggered = true;
-          triggerNextEpisode('post_credits_finished');
+          triggerNextEpisode('post_credits_heuristic_end');
           return;
         }
-      } else if (!ts.postCredits.explicit && t >= ts.postCredits.start + 4 && dur - t <= 1.2) {
-        guards.postCreditsNextTriggered = true;
-        triggerNextEpisode('post_credits_heuristic_end');
-        return;
       }
     }
   }

@@ -381,6 +381,8 @@ test('Exposes candidateMidSplits for untagged mid-episode Canon->Canon splits & 
   assert.equal(fused13.intermissions.length, 1);
   assert.equal(fused13.intermissions[0].start, 819.8);
   assert.equal(fused13.intermissions[0].end, 827.8);
+  assert.ok(fused13.preview !== null && fused13.preview.estimated === true, 'S2E13 estimates 30s Prochain episode preview');
+  assert.equal(fused13.preview.start, 1400);
 
   const generic = resolveEpisodeDescriptor({
     pathname: '/catalogue/my-hero-academia/saison3/vostfr/',
@@ -403,4 +405,46 @@ test('Exposes candidateMidSplits for untagged mid-episode Canon->Canon splits & 
   });
   assert.equal(fusedGen.intermissions.length, 0);
   assert.deepEqual(fusedGen.meta.candidateMidSplits, [720]);
+});
+
+test('MHA S2E14: trusts rich Anime-Skip despite 10s Crunchyroll trailing outro card, overrides bogus IntroDB/AniSkip 123s OP', () => {
+  const s2e14 = resolveEpisodeDescriptor({
+    pathname: '/catalogue/my-hero-academia/saison2/vostfr/',
+    episodeIndex: 13,
+    episodeLabel: 'Episode 14'
+  });
+  const fused = fuseTimestamps({
+    actualDuration: 1430.0,
+    descriptor: s2e14,
+    introDb: {
+      intro: { start_sec: 123.313, end_sec: 213.313, confidence: 1, submission_count: 1 },
+      outro: { start_sec: 1311.0, end_sec: 1401.03, confidence: 1, submission_count: 1 }
+    },
+    aniSkip: [
+      { skipType: 'op', interval: { startTime: 123.313, endTime: 213.313 }, episodeLength: 1430.07 },
+      { skipType: 'ed', interval: { startTime: 1310.39, endTime: 1400.59 }, episodeLength: 1430.07 }
+    ],
+    animeSkipEpisode: {
+      baseDuration: 1448.4,
+      timestamps: [
+        { at: 0, type: { name: 'Branding' } },
+        { at: 8.6, type: { name: 'Recap' } },
+        { at: 50.6, type: { name: 'New Intro' } },
+        { at: 140.5, type: { name: 'Canon' } },
+        { at: 258, type: { name: 'Title Card' } },
+        { at: 262, type: { name: 'Canon' } },
+        { at: 656, type: { name: 'Transition' } },
+        { at: 664, type: { name: 'Canon' } },
+        { at: 1318.5, type: { name: 'New Credits' } },
+        { at: 1408.5, type: { name: 'Preview' } }
+      ]
+    }
+  });
+  assert.equal(fused.meta.animeSkipVerified, true);
+  assert.equal(fused.recap.start, 0);
+  assert.equal(fused.recap.end, 42);
+  assert.equal(fused.recap.mergesIntoOp, true);
+  assert.equal(fused.opening.start, 42);
+  assert.equal(fused.opening.end, 131.9);
+  assert.equal(fused.intermissions.length, 1);
 });
