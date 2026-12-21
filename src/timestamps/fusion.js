@@ -26,9 +26,9 @@ function isValidEd(seg, duration) {
   return true;
 }
 
-function isValidRecap(seg, op, duration) {
+function isValidRecap(seg, op, duration, maxStart = SANITY.RECAP_MAX_START) {
   if (!seg || !isFiniteSeg(seg.start, seg.end)) return false;
-  if (seg.start > SANITY.RECAP_MAX_START) return false;
+  if (seg.start > maxStart) return false;
   let end = seg.end;
   if (op && seg.start < op.start && end > op.start) {
     end = op.start;
@@ -82,8 +82,11 @@ export function parseAnimeSkipTimeline(episode, actualDuration) {
     if (candidateOffset > 0) {
       const diffRaw = Math.abs(baseDuration - actualDuration);
       const diffShifted = Math.abs((baseDuration - candidateOffset) - actualDuration);
-      const margin = isExplicitBranding ? 0 : 1.5;
-      if (diffShifted + margin < diffRaw) {
+      // Anime-Sama mirrors strip Crunchyroll's 8.6s leading Branding card -> always strip explicit Branding
+      // unless actualDuration is clearly longer by >= branding length (meaning local video kept branding)
+      if (isExplicitBranding && (diffShifted <= diffRaw || actualDuration <= baseDuration + 25)) {
+        brandingOffset = candidateOffset;
+      } else if (!isExplicitBranding && diffShifted + 1.5 < diffRaw) {
         brandingOffset = candidateOffset;
       }
     }
@@ -221,9 +224,10 @@ export function parseAnimeSkipTimeline(episode, actualDuration) {
 
   // Rich chapter-complete timeline: >= 5 chapters with Intro + Credits aligned with real video
   // (<= 15s total diff handles Crunchyroll's 10s trailing sponsor/outro card after Preview!)
+  const validIntroInTimeline = Boolean(introChap && isValidOp(introChap, actualDuration));
   const isRichVerified = Boolean(
     chapters.length >= 5 &&
-    introChap &&
+    validIntroInTimeline &&
     creditsChap &&
     durationDiff <= 15 &&
     creditsChap.end <= actualDuration + 4
@@ -545,12 +549,13 @@ export function fuseTimestamps({
       };
     }
 
-    // If DB omitted the "Preview" ("Prochain épisode") chapter on an episode with post-credits
-    // (e.g. MHA S2E13), estimate preview start using the series' known preview length so users
-    // never have to sit through the 30s "Prochain épisode" spoiler preview!
+    // If DB omitted the "Preview" ("Prochain épisode") chapter on a curated series with a known
+    // standard preview length (e.g. MHA S2E13 = 30s), estimate preview start so users never sit through
+    // the spoiler preview — never guessed on uncurated shows to protect full-length post-credits!
     if (
       postCredits &&
       !preview &&
+      descriptor?.curated &&
       Number.isFinite(descriptor?.standardPreviewLength) &&
       descriptor.standardPreviewLength >= 10
     ) {
@@ -568,9 +573,13 @@ export function fuseTimestamps({
 
   // --- 5. Fuse Start Recap & Post-Opening Recap ---
   const isSeriesPremiere = descriptor?.season === 1 && descriptor?.episode === 1;
-  const recapIdb = isSeriesPremiere ? null : isValidRecap(idb.recap, opening, duration);
-  const recapAs = isSeriesPremiere ? null : alignedAs ? isValidRecap(alignedAs.recap, opening, duration) : null;
-  const recapAsk = isSeriesPremiere ? null : isValidRecap(ask.recap, opening, duration);
+  const recapIdb = isSeriesPremiere ? null : isValidRecap(idb.recap, opening, duration, SANITY.RECAP_MAX_START);
+  const recapAs = isSeriesPremiere
+    ? null
+    : alignedAs
+      ? isValidRecap(alignedAs.recap, opening, duration, asTimeline?.isRichVerified ? 45 : SANITY.RECAP_MAX_START)
+      : null;
+  const recapAsk = isSeriesPremiere ? null : isValidRecap(ask.recap, opening, duration, SANITY.RECAP_MAX_START);
 
   let recap = null;
   if (recapAs && asTimeline?.isRichVerified) {
@@ -630,6 +639,30 @@ export function fuseTimestamps({
         )
       : [];
 
+  // Expose conflicting OP/ED candidates when sources disagree (>6s) and no rich verified Anime-Skip consensus settled it,
+  // allowing the offline audio engine to tie-break mathematically using the locally saved season theme!
+  const opConflictCandidates =
+    !asTimeline?.isRichVerified &&
+    opCandidates.introdb &&
+    opCandidates.aniskip &&
+    !closeMatch(opCandidates.introdb, opCandidates.aniskip, 6)
+      ? [
+          applyOff({ start: opCandidates.introdb.start, end: opCandidates.introdb.end, source: 'introdb' }),
+          applyOff({ start: opCandidates.aniskip.start, end: opCandidates.aniskip.end, source: 'aniskip' })
+        ]
+      : [];
+
+  const edConflictCandidates =
+    !asTimeline?.isRichVerified &&
+    edCandidates.introdb &&
+    edCandidates.aniskip &&
+    !closeMatch(edCandidates.introdb, edCandidates.aniskip, 6)
+      ? [
+          applyOff({ start: edCandidates.introdb.start, end: Math.min(duration, edCandidates.introdb.end), source: 'introdb' }),
+          applyOff({ start: edCandidates.aniskip.start, end: Math.min(duration, edCandidates.aniskip.end), source: 'aniskip' })
+        ]
+      : [];
+
   return {
     duration: round2(duration),
     recap: applyOff(recap),
@@ -652,6 +685,8 @@ export function fuseTimestamps({
       seasonOffsetSec: manualOffset,
       animeSkipVerified: Boolean(asTimeline?.isRichVerified),
       candidateMidSplits,
+      opConflictCandidates,
+      edConflictCandidates,
       sourcesPresent: [
         introDb ? 'introdb' : null,
         aniSkip ? 'aniskip' : null,

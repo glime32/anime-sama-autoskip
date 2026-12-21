@@ -101,18 +101,32 @@ export function selectAnimeSkipEpisode(episodes, { season, episode, absoluteEpis
     if (tsCount === 0) continue;
 
     let score = 0;
-    const matchSeason = sStr && String(ep.season) === sStr;
-    const matchNum = eStr && String(ep.number) === eStr;
-    const matchAbs = absStr && String(ep.absoluteNumber) === absStr;
+    const epSeasonNull = ep.season == null || String(ep.season).trim() === '';
+    const matchSeason = !epSeasonNull && sStr && String(ep.season) === sStr;
+    const matchNum = eStr && ep.number != null && String(ep.number) === eStr;
+    const matchAbs = absStr && ep.absoluteNumber != null && String(ep.absoluteNumber) === absStr;
+    const matchNumAsAbs = absStr && ep.number != null && String(ep.number) === absStr;
 
     if (matchSeason && matchNum && matchAbs) {
       score = 1000 + tsCount;
-    } else if (matchAbs && (!ep.season || matchSeason)) {
-      score = 800 + tsCount;
+    } else if (matchSeason && matchNumAsAbs) {
+      // Handles seasons where Anime-Skip stores absolute episode in `number` (e.g. MHA S7E139, S8E161)
+      score = 900 + tsCount;
+    } else if (matchAbs && (epSeasonNull || matchSeason)) {
+      score = 850 + tsCount;
+    } else if (epSeasonNull && matchNumAsAbs) {
+      // Handles shows where Anime-Skip omits `season` & `absoluteNumber` and puts absolute ep in `number` (One Piece, HxH, AoT, Demon Slayer)
+      score = 780 + tsCount;
     } else if (matchSeason && matchNum) {
-      score = 600 + tsCount;
+      score = 700 + tsCount;
+    } else if (epSeasonNull && matchNum && (season === 1 || !absStr)) {
+      // Handles season 1 or continuous shows where `season` is null and `number` matches episode directly
+      score = 650 + tsCount;
     } else if (matchAbs) {
       // Catches typo'd season strings on Anime-Skip (e.g. MHA S3E10 labeled season="310", absoluteNumber="48")
+      score = 550 + tsCount;
+    } else if (matchNumAsAbs && Number(absStr) > 30) {
+      // High absolute episode number in `number` even with mismatched/arc season tag
       score = 500 + tsCount;
     } else {
       continue;
@@ -136,11 +150,12 @@ async function queryAniList(search) {
       body: JSON.stringify({
         query: `
           query($s: String) {
-            Page(perPage: 5) {
+            Page(perPage: 8) {
               media(search: $s, type: ANIME, format: TV) {
                 id
                 idMal
                 episodes
+                popularity
                 seasonYear
                 title { romaji english }
               }
@@ -155,12 +170,97 @@ async function queryAniList(search) {
   return data?.data?.Page?.media || [];
 }
 
+function pickBestAniListCandidate(mediaList, targetTitle, minEpisode = 1) {
+  if (!Array.isArray(mediaList) || mediaList.length === 0) return null;
+  const normTarget = (targetTitle || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  let best = null;
+  let bestScore = -Infinity;
+
+  for (const m of mediaList) {
+    if (!m?.idMal) continue;
+    let score = Math.log10((m.popularity || 1) + 1) * 120;
+    // Strongly prefer entries whose episode count actually covers the current episode (fixes HxH 2011 vs 1999!)
+    if (m.episodes == null || m.episodes >= minEpisode) {
+      score += 2000;
+    } else if (minEpisode > 1) {
+      score -= 1000;
+    }
+    const rom = (m.title?.romaji || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const eng = (m.title?.english || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    if (rom === normTarget || eng === normTarget) score += 400;
+    else if (rom.includes(normTarget) || eng.includes(normTarget)) score += 150;
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = m;
+    }
+  }
+  return best || mediaList[0];
+}
+
+/**
+ * Search Anime-Skip GraphQL for the best matching TV show ID (preferring highest episodeCount, excluding movies/OVAs).
+ */
+export async function searchAnimeSkipShowId(title, season = 1) {
+  if (!title) return null;
+  const runSearch = async (q) => {
+    const gql = await fetchJsonWithTimeout(
+      'https://api.anime-skip.com/graphql',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Client-ID': ANIME_SKIP_CLIENT_ID
+        },
+        body: JSON.stringify({
+          query: 'query($search: String!) { searchShows(search: $search, limit: 8) { id name episodeCount } }',
+          variables: { search: q }
+        })
+      },
+      5000
+    );
+    return Array.isArray(gql?.data?.searchShows) ? gql.data.searchShows : [];
+  };
+
+  const isMovieLike = (name) => /\b(movie|film|ova|oav|special|recap|dubs?|episode of)\b/i.test(name || '');
+  const norm = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const normTitle = norm(title);
+
+  const pickBest = (shows) => {
+    const tvShows = shows.filter((s) => s?.id && !isMovieLike(s.name));
+    const pool = tvShows.length > 0 ? tvShows : shows.filter((s) => s?.id);
+    if (pool.length === 0) return null;
+    pool.sort((a, b) => {
+      const aExact = norm(a.name) === normTitle ? 1 : 0;
+      const bExact = norm(b.name) === normTitle ? 1 : 0;
+      const aScore = (a.episodeCount || 0) * 10 + aExact * 25;
+      const bScore = (b.episodeCount || 0) * 10 + bExact * 25;
+      return bScore - aScore;
+    });
+    return pool[0];
+  };
+
+  const mainShows = await runSearch(title);
+  const bestMain = pickBest(mainShows);
+
+  // If season > 1 and the main show looks like it only holds ~1 season (<= 26 eps), also check "Title Season N"
+  if (season > 1 && (!bestMain || (bestMain.episodeCount || 0) <= 30)) {
+    const sShows = await runSearch(`${title} Season ${season}`);
+    const bestSeason = pickBest(sShows);
+    if (bestSeason && (bestSeason.episodeCount || 0) >= 4) {
+      return bestSeason.id;
+    }
+  }
+
+  return bestMain?.id || null;
+}
+
 /**
  * Dynamic ID resolver for non-curated animes on Anime-Sama.
- * Uses AniList GraphQL (primary, fast & handles multi-part seasons like "Season 4 Part 2")
- * + Yuna Relations (MAL -> IMDB) + Anime-Skip search + Jikan fallback.
+ * Uses AniList GraphQL (ranked by episode count + popularity, with base-title fallback for arc-split
+ * long-running anime like One Piece / Bleach / Naruto / HxH) + Yuna Relations (MAL -> IMDB) + Anime-Skip + Jikan fallback.
  */
-export async function resolveDynamicAnimeIds(title, season = 1, partNumber = null) {
+export async function resolveDynamicAnimeIds(title, season = 1, partNumber = null, targetEpisode = 1) {
   if (!title) return null;
 
   const queries = [];
@@ -172,18 +272,25 @@ export async function resolveDynamicAnimeIds(title, season = 1, partNumber = nul
     queries.push(`${title} ${season}`);
   } else if (partNumber && partNumber > 1) {
     queries.push(`${title} Part ${partNumber}`);
-  } else {
+  }
+  // Always include base title as final fallback (handles One Piece S11, Bleach S17, Naruto S5, etc.!)
+  if (!queries.includes(title)) {
     queries.push(title);
   }
 
   let malId = null;
+  let matchedByBaseFallback = false;
   let prevPartEpisodes = 0;
 
   // 1. AniList GraphQL primary lookup
-  for (const q of queries) {
+  for (let i = 0; i < queries.length; i++) {
+    const q = queries[i];
     const media = await queryAniList(q);
-    if (media.length > 0 && media[0]?.idMal) {
-      malId = media[0].idMal;
+    const picked = pickBestAniListCandidate(media, q, targetEpisode);
+    if (picked?.idMal) {
+      // If we queried "Title Season N" (season > 1), reject if AniList returned Season 1 with low ep count when base title is long-running
+      malId = picked.idMal;
+      matchedByBaseFallback = season > 1 && q === title;
       break;
     }
   }
@@ -192,8 +299,9 @@ export async function resolveDynamicAnimeIds(title, season = 1, partNumber = nul
   if (partNumber && partNumber > 1) {
     const p1Query = season > 1 ? `${title} Season ${season}` : title;
     const p1Media = await queryAniList(p1Query);
-    if (p1Media[0]?.episodes && p1Media[0].idMal !== malId) {
-      prevPartEpisodes = p1Media[0].episodes;
+    const p1Picked = pickBestAniListCandidate(p1Media, p1Query, 1);
+    if (p1Picked?.episodes && p1Picked.idMal !== malId) {
+      prevPartEpisodes = p1Picked.episodes;
     }
   }
 
@@ -206,41 +314,21 @@ export async function resolveDynamicAnimeIds(title, season = 1, partNumber = nul
   }
 
   // 3. Yuna Relations (MAL -> IMDB ID) + Anime-Skip Show ID in parallel
-  const [rel, gql] = await Promise.all([
+  const [rel, animeSkipShowId] = await Promise.all([
     malId
       ? fetchJsonWithTimeout(`https://relations.yuna.moe/api/v2/ids?source=myanimelist&id=${malId}`)
       : Promise.resolve(null),
-    fetchJsonWithTimeout(
-      'https://api.anime-skip.com/graphql',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Client-ID': ANIME_SKIP_CLIENT_ID
-        },
-        body: JSON.stringify({
-          query: 'query($search: String!) { searchShows(search: $search, limit: 5) { id name } }',
-          variables: { search: title }
-        })
-      },
-      5000
-    )
+    searchAnimeSkipShowId(title, season)
   ]);
 
   const imdbId = rel?.imdb || null;
-  let animeSkipShowId = null;
-  const shows = gql?.data?.searchShows;
-  if (Array.isArray(shows) && shows.length > 0) {
-    const normTitle = title.toLowerCase().trim();
-    const exact = shows.find((s) => (s.name || '').toLowerCase().trim() === normTitle);
-    animeSkipShowId = (exact || shows[0]).id || null;
-  }
 
   return {
     malId,
     imdbId,
     animeSkipShowId,
-    imdbSeason: season,
+    // For continuous long-running shows that fell back to base title on saisonN, IMDB uses Season 1 + absolute episode
+    imdbSeason: matchedByBaseFallback ? 1 : season,
     imdbEpisodeOffset: prevPartEpisodes
   };
 }

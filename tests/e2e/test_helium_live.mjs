@@ -486,13 +486,23 @@ async function main() {
     assert.ok(s1e9AfterOp >= 89 && s1e9AfterOp <= 100, `Expected post-OP ~90.5s, got ${s1e9AfterOp}`);
     assert.equal(introOverlayStillThere, false, 'Vidmoly Anime-Sama logo overlay must not block playback!');
 
-    // Verify smooth 1.0x continuous playback past t=150s (proves zero WebAudio clock stall / zero black screen!)
+    // Verify smooth 1.0x continuous playback past t=150s once buffered (proves zero WebAudio clock stall / zero black screen!)
     await cdp.eval(s1e9Player.sid, `(() => { const v = document.querySelector('video'); v.currentTime = 150; v.play().catch(()=>{}); })()`);
     await waitFor(
-      () => cdp.eval(s1e9Player.sid, `(() => { const v = document.querySelector('video'); return v && !v.paused && v.readyState >= 3 && v.currentTime >= 150 ? v.currentTime : null; })()`),
-      10000,
+      () => cdp.eval(s1e9Player.sid, `(() => {
+        const v = document.querySelector('video');
+        if (!v || v.paused || v.readyState < 3 || v.currentTime < 150) return null;
+        let ahead = 0;
+        for (let i = 0; i < v.buffered.length; i++) {
+          if (v.currentTime >= v.buffered.start(i) - 1 && v.currentTime <= v.buffered.end(i)) {
+            ahead = Math.max(ahead, v.buffered.end(i) - v.currentTime);
+          }
+        }
+        return ahead >= 5 ? v.currentTime : null;
+      })()`),
+      15000,
       200,
-      'video playing smoothly at 150s'
+      'video buffered & playing smoothly at 150s'
     );
     const tStartPlay = await cdp.eval(s1e9Player.sid, `document.querySelector('video').currentTime`);
     await sleep(4500);

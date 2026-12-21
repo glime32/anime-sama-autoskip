@@ -448,3 +448,47 @@ test('MHA S2E14: trusts rich Anime-Skip despite 10s Crunchyroll trailing outro c
   assert.equal(fused.opening.end, 131.9);
   assert.equal(fused.intermissions.length, 1);
 });
+
+test('Universal engine: One Piece 150s OP accepted, bogus late 48s IntroDB recap rejected, OP conflicts exposed & uncurated preview never guessed', () => {
+  const opDesc = resolveEpisodeDescriptor({
+    pathname: '/catalogue/one-piece/saison11/vostfr/',
+    title: 'One Piece',
+    episodeIndex: 499,
+    episodeLabel: 'Episode 500'
+  });
+  assert.equal(opDesc.standardPreviewLength, null, 'Uncurated anime must never guess preview length');
+  assert.equal(opDesc.absoluteEpisode, 500);
+
+  const opFused = fuseTimestamps({
+    actualDuration: 1430,
+    descriptor: opDesc,
+    introDb: {
+      recap: { start_sec: 48.6, end_sec: 160, confidence: 1, submission_count: 1 },
+      intro: { start_sec: 92.8, end_sec: 182.8, confidence: 1, submission_count: 1 },
+      outro: { start_sec: 1260, end_sec: 1350, confidence: 1, submission_count: 1 }
+    },
+    aniSkip: [
+      { skipType: 'op', interval: { startTime: 27.4, endTime: 117.6 }, episodeLength: 1430 }
+    ]
+  });
+  assert.equal(opFused.recap, null, 'Must reject mid-episode IntroDB recap starting at 48.6s');
+  assert.equal(opFused.meta.opConflictCandidates.length, 2, 'Must expose conflicting OP candidates for audio tie-breaking');
+  assert.equal(opFused.preview, null, 'Uncurated anime with postCredits must NOT guess preview cutoff');
+
+  const opLong = fuseTimestamps({
+    actualDuration: 1430,
+    descriptor: opDesc,
+    animeSkipEpisode: {
+      baseDuration: 1430,
+      timestamps: [
+        { at: 0, type: { name: 'Intro' } },
+        { at: 150.08, type: { name: 'Canon' } },
+        { at: 831.08, type: { name: 'Transition' } },
+        { at: 845.58, type: { name: 'Canon' } }
+      ]
+    }
+  });
+  assert.equal(opLong.opening.start, 0);
+  assert.equal(opLong.opening.end, 150.08);
+  assert.equal(opLong.intermissions.length, 1);
+});

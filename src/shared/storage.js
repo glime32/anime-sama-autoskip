@@ -117,11 +117,11 @@ export async function getRecapFingerprint(key) {
 }
 
 export async function saveThemeFingerprint(seasonKey, kind, fingerprint) {
-  if (!seasonKey || (kind !== 'op' && kind !== 'ed' && kind !== 'intermission') || !fingerprint) return;
+  if (!seasonKey || !['op', 'ed', 'intermission', 'preview'].includes(kind) || !fingerprint) return;
   const res = await chrome.storage.local.get(STORAGE_KEYS.THEME_FINGERPRINTS);
   const store = res[STORAGE_KEYS.THEME_FINGERPRINTS] || {};
   const entry = store[seasonKey] || {};
-  // Keep up to 2 themes per kind per season (handles cour-1 & cour-2 OP/ED/eyecatch changes cleanly!)
+  // Keep up to 2 themes per kind per season (handles cour-1 & cour-2 OP/ED/eyecatch/preview changes cleanly!)
   const list = Array.isArray(entry[kind]) ? entry[kind] : [];
   const tag = fingerprint.tag || 'default';
   const filtered = list.filter((x) => x.tag !== tag);
@@ -141,14 +141,15 @@ export async function saveThemeFingerprint(seasonKey, kind, fingerprint) {
 }
 
 export async function getThemeFingerprints(seasonKey) {
-  if (!seasonKey) return { op: [], ed: [], intermission: [] };
+  if (!seasonKey) return { op: [], ed: [], intermission: [], preview: [] };
   const res = await chrome.storage.local.get(STORAGE_KEYS.THEME_FINGERPRINTS);
   const store = res[STORAGE_KEYS.THEME_FINGERPRINTS] || {};
   const entry = store[seasonKey];
   return {
     op: Array.isArray(entry?.op) ? entry.op : [],
     ed: Array.isArray(entry?.ed) ? entry.ed : [],
-    intermission: Array.isArray(entry?.intermission) ? entry.intermission : []
+    intermission: Array.isArray(entry?.intermission) ? entry.intermission : [],
+    preview: Array.isArray(entry?.preview) ? entry.preview : []
   };
 }
 

@@ -804,7 +804,9 @@
         const takeDur =
           kind === 'intermission'
             ? Math.min(12, Math.max(4, Number.isFinite(endSec - startSec) ? endSec - startSec : 8))
-            : 20;
+            : kind === 'preview'
+              ? Math.min(16, Math.max(6, Number.isFinite(endSec - startSec) ? endSec - startSec : 14))
+              : 20;
         const fp = await extractOfflineAudioFingerprint(startSec, takeDur, 2);
         if (fp) {
           emitToController('THEME_FP_EXTRACTED', {
@@ -827,6 +829,22 @@
         const fp = await extractOfflineAudioFingerprint(startSec, durationSec, maxSegments || 3);
         if (fp) {
           emitToController('OFFLINE_THEME_WINDOW_EXTRACTED', { kind, fingerprint: fp });
+        }
+        break;
+      }
+
+      case 'VERIFY_CANDIDATES_AUDIO': {
+        const { kind, candidates } = payload || {};
+        if (!Array.isArray(candidates) || candidates.length === 0) break;
+        const samples = await Promise.all(
+          candidates.slice(0, 3).map(async (c) => {
+            const fp = await extractOfflineAudioFingerprint(Math.max(0, c.start - 2), 18, 2);
+            return fp ? { candidate: c, fingerprint: fp } : null;
+          })
+        );
+        const valid = samples.filter(Boolean);
+        if (valid.length > 0) {
+          emitToController('CANDIDATE_FPS_EXTRACTED', { kind, samples: valid });
         }
         break;
       }

@@ -26,6 +26,7 @@
     MATCH_INTERMISSION_RECAP: 'AS_MATCH_INTERMISSION_RECAP',
     SAVE_THEME_FP: 'AS_SAVE_THEME_FP',
     MATCH_THEME_FP: 'AS_MATCH_THEME_FP',
+    VERIFY_CANDIDATES: 'AS_VERIFY_CANDIDATES',
     SAVE_SEASON_OFFSET: 'AS_SAVE_SEASON_OFFSET',
     UPDATE_TAB_STATUS: 'AS_UPDATE_TAB_STATUS',
     PING_TAB_STATUS: 'AS_PING_TAB_STATUS',
@@ -42,7 +43,7 @@
   let snapshot = null;
   let currentDescriptor = null;
   let currentTimestamps = null;
-  let currentHasThemeFp = { op: false, ed: false, intermission: false };
+  let currentHasThemeFp = { op: false, ed: false, intermission: false, preview: false };
   let currentSeasonCachedCount = 0;
   let currentSeasonOffset = 0;
   const seasonPrefetchTriggered = new Set();
@@ -1035,6 +1036,15 @@
         sendToIframe(activeIframe, 'THEME_FP_MATCH_RESULT', {
           kind: payload?.kind,
           match: res?.match || null
+        });
+        break;
+      }
+
+      case 'VERIFY_CANDIDATES': {
+        const res = await sendRuntime({ type: MSG.VERIFY_CANDIDATES, payload });
+        sendToIframe(activeIframe, 'CANDIDATES_VERIFIED', {
+          kind: payload?.kind,
+          winner: res?.winner || null
         });
         break;
       }

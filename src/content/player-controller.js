@@ -38,7 +38,7 @@
     playerPrefs: null,
     hasNextEpisode: false,
     hasNextSeason: false,
-    hasThemeFp: { op: false, ed: false, intermission: false },
+    hasThemeFp: { op: false, ed: false, intermission: false, preview: false },
     preloadTargetStart: 0,
     preloadPostOpTarget: 0
   };
@@ -64,6 +64,9 @@
   let offlineOpScanRequested = false;
   let offlineEdScanRequested = false;
   let offlineMidScanRequested = false;
+  let offlinePreviewScanRequested = false;
+  let opConflictVerified = false;
+  let edConflictVerified = false;
 
   function resetGuards() {
     return {
@@ -180,6 +183,22 @@
     });
   }
 
+  function getBufferedAhead(v) {
+    if (!v) return 0;
+    let ahead = 0;
+    try {
+      const ct = v.currentTime;
+      for (let i = 0; i < v.buffered.length; i++) {
+        const s = v.buffered.start(i);
+        const e = v.buffered.end(i);
+        if (ct >= s - 1 && ct <= e + 0.5) {
+          ahead = Math.max(ahead, e - ct);
+        }
+      }
+    } catch {}
+    return ahead;
+  }
+
   function scheduleSilentThemeLearning() {
     if (isPreloadFrame || themeExtractScheduled || !state.settings?.audioThemeDetection) return;
     const ts = state.timestamps;
@@ -189,45 +208,43 @@
     const needEd = Boolean(ts.ending && !state.hasThemeFp?.ed);
     const firstIm = Array.isArray(ts.intermissions) && ts.intermissions.length > 0 ? ts.intermissions[0] : null;
     const needMid = Boolean(firstIm && !state.hasThemeFp?.intermission);
-    if (!needOp && !needEd && !needMid) return;
+    const needPrev = Boolean(ts.preview && !ts.preview.estimated && !state.hasThemeFp?.preview);
+    if (!needOp && !needEd && !needMid && !needPrev) return;
 
     themeExtractScheduled = true;
-    setTimeout(() => {
-      if (isPreloadFrame || document.hidden) return;
-      if (needOp && state.timestamps?.opening) {
-        postToMain('EXTRACT_THEME_FP', {
-          kind: 'op',
-          startSec: state.timestamps.opening.start,
-          endSec: state.timestamps.opening.end,
-          tag: `ep${state.descriptor?.episode || 1}`
-        });
+    const jobs = [];
+    if (needOp && ts.opening) {
+      jobs.push({ kind: 'op', startSec: ts.opening.start, endSec: ts.opening.end });
+    }
+    if (needMid && firstIm) {
+      jobs.push({ kind: 'intermission', startSec: firstIm.start, endSec: firstIm.end });
+    }
+    if (needEd && ts.ending) {
+      jobs.push({ kind: 'ed', startSec: ts.ending.start, endSec: ts.ending.end });
+    }
+    if (needPrev && ts.preview) {
+      jobs.push({ kind: 'preview', startSec: ts.preview.start, endSec: ts.preview.end || ts.preview.start + 25 });
+    }
+
+    // Run one polite background job at a time only when the live video buffer is healthy (>=8s ahead)
+    // so live HLS playback NEVER contends for bandwidth!
+    const runNextJob = (idx) => {
+      if (idx >= jobs.length || isPreloadFrame) return;
+      if (document.hidden || (videoEl && !videoEl.paused && getBufferedAhead(videoEl) < 8)) {
+        setTimeout(() => runNextJob(idx), 4000);
+        return;
       }
-      if (needMid && state.timestamps?.intermissions?.[0]) {
-        const im0 = state.timestamps.intermissions[0];
-        setTimeout(() => {
-          if (!isPreloadFrame && !document.hidden) {
-            postToMain('EXTRACT_THEME_FP', {
-              kind: 'intermission',
-              startSec: im0.start,
-              endSec: im0.end,
-              tag: `ep${state.descriptor?.episode || 1}`
-            });
-          }
-        }, 1600);
-      }
-      if (needEd && state.timestamps?.ending) {
-        setTimeout(() => {
-          if (!isPreloadFrame && !document.hidden && state.timestamps?.ending) {
-            postToMain('EXTRACT_THEME_FP', {
-              kind: 'ed',
-              startSec: state.timestamps.ending.start,
-              endSec: state.timestamps.ending.end,
-              tag: `ep${state.descriptor?.episode || 1}`
-            });
-          }
-        }, 3200);
-      }
-    }, 5000);
+      const j = jobs[idx];
+      postToMain('EXTRACT_THEME_FP', {
+        kind: j.kind,
+        startSec: j.startSec,
+        endSec: j.endSec,
+        tag: `ep${state.descriptor?.episode || 1}`
+      });
+      setTimeout(() => runNextJob(idx + 1), 4500);
+    };
+
+    setTimeout(() => runNextJob(0), 10000);
   }
 
   function scheduleOfflineThemeFallbacks() {
@@ -235,13 +252,41 @@
     const ts = state.timestamps;
     if (!ts) return;
 
-    // 1. Missing OP in DB -> scan opening region offline with locally saved season OP music!
+    // 1. Tie-break conflicting DB OP candidates mathematically using locally saved season OP music!
+    if (
+      !opConflictVerified &&
+      state.hasThemeFp?.op &&
+      Array.isArray(ts.meta?.opConflictCandidates) &&
+      ts.meta.opConflictCandidates.length >= 2
+    ) {
+      opConflictVerified = true;
+      postToMain('VERIFY_CANDIDATES_AUDIO', {
+        kind: 'op',
+        candidates: ts.meta.opConflictCandidates
+      });
+    }
+
+    // 2. Tie-break conflicting DB ED candidates using locally saved season ED music!
+    if (
+      !edConflictVerified &&
+      state.hasThemeFp?.ed &&
+      Array.isArray(ts.meta?.edConflictCandidates) &&
+      ts.meta.edConflictCandidates.length >= 2
+    ) {
+      edConflictVerified = true;
+      postToMain('VERIFY_CANDIDATES_AUDIO', {
+        kind: 'ed',
+        candidates: ts.meta.edConflictCandidates
+      });
+    }
+
+    // 3. Missing OP in DB -> scan opening region offline with locally saved season OP music!
     if (!ts.opening && state.hasThemeFp?.op && !offlineOpScanRequested) {
       offlineOpScanRequested = true;
       postToMain('SCAN_OFFLINE_THEME_WINDOW', { kind: 'op', startSec: 0, durationSec: 120, maxSegments: 6 });
     }
 
-    // 2. Missing Intermission in DB -> scan candidate Canon->Canon mid-episode split using locally saved eyecatch jingle!
+    // 4. Missing Intermission in DB -> scan candidate Canon->Canon mid-episode split using locally saved eyecatch jingle!
     if (
       (!ts.intermissions || ts.intermissions.length === 0) &&
       state.hasThemeFp?.intermission &&
@@ -467,6 +512,25 @@
         startSec: Math.max(0, dur - 210),
         durationSec: 150,
         maxSegments: 8
+      });
+    }
+
+    // If episode has post-credits without an explicit DB Preview chapter and local Preview audio fingerprint exists,
+    // scan the last 45s offline to pinpoint the exact start of "Prochain épisode" without risking cutting post-credits!
+    if (
+      ts.postCredits &&
+      (!ts.preview || ts.preview.estimated) &&
+      state.hasThemeFp?.preview &&
+      settings.audioThemeDetection &&
+      !offlinePreviewScanRequested &&
+      t >= Math.max(ts.postCredits.start - 30, dur - 90)
+    ) {
+      offlinePreviewScanRequested = true;
+      postToMain('SCAN_OFFLINE_THEME_WINDOW', {
+        kind: 'preview',
+        startSec: Math.max(ts.postCredits.start + 4, dur - 45),
+        durationSec: 45,
+        maxSegments: 4
       });
     }
 
@@ -858,6 +922,15 @@
         });
         break;
       }
+      case 'CANDIDATE_FPS_EXTRACTED': {
+        if (isPreloadFrame || !payload?.samples || !state.descriptor?.seasonKey) break;
+        postToHost('VERIFY_CANDIDATES', {
+          seasonKey: state.descriptor.seasonKey,
+          kind: payload.kind,
+          samples: payload.samples
+        });
+        break;
+      }
       case 'RECAP_RANGE_FP_EXTRACTED': {
         if (isPreloadFrame || !payload?.fingerprint || !state.descriptor?.seasonKey) break;
         const desc = state.descriptor;
@@ -919,6 +992,9 @@
           offlineOpScanRequested = false;
           offlineEdScanRequested = false;
           offlineMidScanRequested = false;
+          offlinePreviewScanRequested = false;
+          opConflictVerified = false;
+          edConflictVerified = false;
         }
         if (incomingEpIdx !== null) activeEpisodeIndex = incomingEpIdx;
         if (payload?.autoTransitioned) {
@@ -1014,6 +1090,9 @@
         offlineOpScanRequested = false;
         offlineEdScanRequested = false;
         offlineMidScanRequested = false;
+        offlinePreviewScanRequested = false;
+        opConflictVerified = false;
+        edConflictVerified = false;
         endingGuardUntil = performance.now() + 4000;
         autoDismissResumeUntil = performance.now() + 8000;
 
@@ -1167,6 +1246,41 @@
             end: match.predictedEndSec,
             source: 'audio-local',
             confidence: match.confidence
+          };
+        } else if (kind === 'preview' && (!state.timestamps.preview || state.timestamps.preview.estimated)) {
+          state.timestamps.preview = {
+            start: match.detectedStartSec,
+            end: match.predictedEndSec,
+            source: 'audio-local',
+            estimated: false
+          };
+        }
+        break;
+      }
+
+      case 'CANDIDATES_VERIFIED': {
+        const { kind, winner } = payload || {};
+        if (!winner?.candidate || !state.timestamps) break;
+        if (kind === 'op' && !guards.opSkipped) {
+          state.timestamps.opening = {
+            start: winner.candidate.start,
+            end: winner.candidate.end,
+            source: `${winner.candidate.source}(audio-verified)`,
+            confidence: winner.confidence
+          };
+          if (state.settings?.preloadPostOpening) {
+            guards.postOpPrefetched = true;
+            postToMain('PREFETCH_HLS_AT', {
+              time: winner.candidate.end + (state.settings.openingEndMargin || 0.15),
+              count: 2
+            });
+          }
+        } else if (kind === 'ed' && !guards.edHandled) {
+          state.timestamps.ending = {
+            start: winner.candidate.start,
+            end: winner.candidate.end,
+            source: `${winner.candidate.source}(audio-verified)`,
+            confidence: winner.confidence
           };
         }
         break;

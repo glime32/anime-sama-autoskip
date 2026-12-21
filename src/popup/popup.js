@@ -118,6 +118,7 @@ function renderTabStatus(status) {
   if (status.hasThemeFp?.op) fpKinds.push('OP');
   if (status.hasThemeFp?.intermission) fpKinds.push('Mid');
   if (status.hasThemeFp?.ed) fpKinds.push('ED');
+  if (status.hasThemeFp?.preview) fpKinds.push('PV');
   if (fpKinds.length > 0) metaParts.push(`Audio ${fpKinds.join('/')}`);
   metaEl.textContent = metaParts.join(' · ');
 

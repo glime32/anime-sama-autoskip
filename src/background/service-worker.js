@@ -22,7 +22,8 @@ import {
   fetchAniSkip,
   fetchAnimeSkipShow,
   selectAnimeSkipEpisode,
-  resolveDynamicAnimeIds
+  resolveDynamicAnimeIds,
+  searchAnimeSkipShowId
 } from '../timestamps/sources.js';
 import { fuseTimestamps } from '../timestamps/fusion.js';
 import { matchRecapAudio, matchThemeAudio } from '../timestamps/audio-matcher.js';
@@ -71,6 +72,8 @@ async function getTrackedTabIds() {
 const inflightTimestamps = new Map();
 // Track highest prefetched episode count per seasonKey in this SW lifetime
 const prefetchedSeasonProgress = new Map();
+// Serialize season prefetches so rapid season switching never creates parallel network bursts
+let prefetchChain = Promise.resolve();
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   deleteTabStatus(tabId);
@@ -108,22 +111,34 @@ async function fetchAndFuseForEpisode(payload) {
   const seasonKey = buildSeasonKey(descriptor);
   descriptor.seasonKey = seasonKey;
 
-  // Dynamic ID resolution for non-curated animes (AniList -> Yuna -> Anime-Skip -> Jikan fallback)
-  if (!descriptor.curated && descriptor.supported && seasonKey) {
-    let dyn = await getDynamicCatalogEntry(seasonKey);
-    if (!dyn) {
-      dyn = await resolveDynamicAnimeIds(descriptor.title, descriptor.season, descriptor.partNumber);
-      if (dyn && (dyn.malId || dyn.imdbId || dyn.animeSkipShowId)) {
+  // Dynamic ID resolution for non-curated animes, PLUS automatic Anime-Skip Show ID lookup for curated animes missing one!
+  if (descriptor.supported && seasonKey) {
+    if (!descriptor.curated) {
+      let dyn = await getDynamicCatalogEntry(seasonKey);
+      if (!dyn) {
+        dyn = await resolveDynamicAnimeIds(descriptor.title, descriptor.season, descriptor.partNumber, descriptor.episode);
+        if (dyn && (dyn.malId || dyn.imdbId || dyn.animeSkipShowId)) {
+          await setDynamicCatalogEntry(seasonKey, dyn);
+        }
+      }
+      if (dyn) {
+        descriptor.malId = dyn.malId || null;
+        descriptor.imdbId = dyn.imdbId || null;
+        descriptor.animeSkipShowId = dyn.animeSkipShowId || null;
+        if (Number.isFinite(dyn.imdbSeason)) descriptor.imdbSeason = dyn.imdbSeason;
+        if (Number.isFinite(dyn.imdbEpisodeOffset)) {
+          descriptor.imdbEpisode = descriptor.episode + dyn.imdbEpisodeOffset;
+        }
+      }
+    } else if (!descriptor.animeSkipShowId) {
+      let dyn = await getDynamicCatalogEntry(seasonKey);
+      if (!dyn || dyn.animeSkipShowId === undefined) {
+        const asId = await searchAnimeSkipShowId(descriptor.title, descriptor.season);
+        dyn = { ...(dyn || {}), animeSkipShowId: asId || null };
         await setDynamicCatalogEntry(seasonKey, dyn);
       }
-    }
-    if (dyn) {
-      descriptor.malId = dyn.malId || null;
-      descriptor.imdbId = dyn.imdbId || null;
-      descriptor.animeSkipShowId = dyn.animeSkipShowId || null;
-      if (Number.isFinite(dyn.imdbSeason)) descriptor.imdbSeason = dyn.imdbSeason;
-      if (Number.isFinite(dyn.imdbEpisodeOffset)) {
-        descriptor.imdbEpisode = descriptor.episode + dyn.imdbEpisodeOffset;
+      if (dyn?.animeSkipShowId) {
+        descriptor.animeSkipShowId = dyn.animeSkipShowId;
       }
     }
   }
@@ -193,7 +208,8 @@ async function fetchAndFuseForEpisode(payload) {
     hasThemeFp: {
       op: themeFps.op.length > 0,
       ed: themeFps.ed.length > 0,
-      intermission: themeFps.intermission.length > 0
+      intermission: themeFps.intermission.length > 0,
+      preview: themeFps.preview.length > 0
     }
   };
 }
@@ -229,16 +245,24 @@ async function prefetchSeasonTimestamps({ pathname, title, totalEpisodes = 25, s
   }
   prefetchedSeasonProgress.set(seasonKey, targetCount);
 
-  // Resolve dynamic IDs once for non-curated seasons
+  // Resolve dynamic IDs once for non-curated seasons (or missing animeSkipShowId on curated seasons)
   let dynIds = null;
   if (!sampleDesc.curated && sampleDesc.supported) {
     dynIds = await getDynamicCatalogEntry(seasonKey);
     if (!dynIds) {
-      dynIds = await resolveDynamicAnimeIds(sampleDesc.title, sampleDesc.season, sampleDesc.partNumber);
+      dynIds = await resolveDynamicAnimeIds(sampleDesc.title, sampleDesc.season, sampleDesc.partNumber, startEpisode);
       if (dynIds && (dynIds.malId || dynIds.imdbId || dynIds.animeSkipShowId)) {
         await setDynamicCatalogEntry(seasonKey, dynIds);
       }
     }
+  } else if (sampleDesc.curated && !sampleDesc.animeSkipShowId) {
+    let dyn = await getDynamicCatalogEntry(seasonKey);
+    if (!dyn || dyn.animeSkipShowId === undefined) {
+      const asId = await searchAnimeSkipShowId(sampleDesc.title, sampleDesc.season);
+      dyn = { ...(dyn || {}), animeSkipShowId: asId || null };
+      await setDynamicCatalogEntry(seasonKey, dyn);
+    }
+    if (dyn?.animeSkipShowId) sampleDesc.animeSkipShowId = dyn.animeSkipShowId;
   }
 
   const showId = sampleDesc.animeSkipShowId || dynIds?.animeSkipShowId || null;
@@ -256,7 +280,7 @@ async function prefetchSeasonTimestamps({ pathname, title, totalEpisodes = 25, s
   }
 
   let fetchedCount = 0;
-  const BATCH_SIZE = 3;
+  const BATCH_SIZE = 2;
   for (let i = 0; i < toFetch.length; i += BATCH_SIZE) {
     const slice = toFetch.slice(i, i + BATCH_SIZE);
     const batchResults = await Promise.all(
@@ -303,7 +327,7 @@ async function prefetchSeasonTimestamps({ pathname, title, totalEpisodes = 25, s
       fetchedCount += validEntries.length;
     }
     if (i + BATCH_SIZE < toFetch.length) {
-      await new Promise((r) => setTimeout(r, 120));
+      await new Promise((r) => setTimeout(r, 220));
     }
   }
 
@@ -351,7 +375,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case MSG.PREFETCH_SEASON: {
-        const res = await prefetchSeasonTimestamps(msg.payload || {});
+        const task = prefetchChain.then(() => prefetchSeasonTimestamps(msg.payload || {})).catch(() => ({ ok: false, cached: 0 }));
+        prefetchChain = task.then(() => undefined);
+        const res = await task;
         sendResponse(res);
         break;
       }
@@ -365,7 +391,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           hasThemeFp: {
             op: fps.op.length > 0,
             ed: fps.ed.length > 0,
-            intermission: fps.intermission.length > 0
+            intermission: fps.intermission.length > 0,
+            preview: fps.preview.length > 0
           }
         });
         break;
@@ -450,7 +477,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case MSG.MATCH_THEME_FP: {
         const { seasonKey, kind, liveWindow, scanFullWindow } = msg.payload || {};
         const fps = await getThemeFingerprints(seasonKey);
-        const list = kind === 'ed' ? fps.ed : kind === 'intermission' ? fps.intermission : fps.op;
+        const list =
+          kind === 'ed'
+            ? fps.ed
+            : kind === 'intermission'
+              ? fps.intermission
+              : kind === 'preview'
+                ? fps.preview
+                : fps.op;
         const opts =
           kind === 'intermission'
             ? {
@@ -461,9 +495,43 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 minThemeDuration: 3,
                 defaultThemeDuration: 8
               }
-            : { scanFullWindow: Boolean(scanFullWindow) };
+            : kind === 'preview'
+              ? {
+                  scanFullWindow: true,
+                  minWindowSec: 4.5,
+                  minSpecCorr: 0.78,
+                  minDeltaCorr: 0.72,
+                  minThemeDuration: 8,
+                  defaultThemeDuration: 25
+                }
+              : { scanFullWindow: Boolean(scanFullWindow) };
         const match = list.length > 0 ? matchThemeAudio(list, liveWindow, opts) : null;
         sendResponse({ ok: true, match });
+        break;
+      }
+
+      case MSG.VERIFY_CANDIDATES: {
+        const { seasonKey, kind, samples } = msg.payload || {};
+        const fps = await getThemeFingerprints(seasonKey);
+        const list = kind === 'ed' ? fps.ed : fps.op;
+        if (!list.length || !Array.isArray(samples) || samples.length === 0) {
+          sendResponse({ ok: true, winner: null });
+          break;
+        }
+        let best = null;
+        for (const s of samples) {
+          if (!s?.fingerprint || !s?.candidate) continue;
+          const m = matchThemeAudio(list, s.fingerprint, {
+            scanFullWindow: true,
+            minWindowSec: 6.0,
+            minSpecCorr: 0.78,
+            minDeltaCorr: 0.72
+          });
+          if (m && (!best || m.confidence > best.confidence)) {
+            best = { candidate: s.candidate, confidence: m.confidence };
+          }
+        }
+        sendResponse({ ok: true, winner: best });
         break;
       }
 

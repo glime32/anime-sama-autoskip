@@ -125,6 +125,10 @@ export function resolveEpisodeDescriptor({ pathname, title, episodeIndex = 0, ep
     };
   }
 
+  // For continuous long-running shows split into arcs on Anime-Sama (e.g. One Piece / Naruto / HxH),
+  // episode numbers > 40 or on season 1 are already absolute episode numbers.
+  const inferredAbsolute = isWholeEpisode && (parsed.season === 1 || episode > 40) ? episode : null;
+
   return {
     supported: parsed.mediaType === 'tv' && parsed.season !== null,
     curated: false,
@@ -146,9 +150,10 @@ export function resolveEpisodeDescriptor({ pathname, title, episodeIndex = 0, ep
     imdbEpisode: episode,
     tmdbId: null,
     animeSkipShowId: null,
-    absoluteEpisode: null,
+    absoluteEpisode: inferredAbsolute,
     standardEpisodeLength: 1430,
-    standardPreviewLength: 30,
+    // Never assume a fixed preview duration for uncurated anime (protects post-credits scenes that run to the end!)
+    standardPreviewLength: null,
     override: null
   };
 }
