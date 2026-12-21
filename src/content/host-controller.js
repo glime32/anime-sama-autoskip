@@ -20,6 +20,7 @@
     GET_PLAYER_PREFS: 'AS_GET_PLAYER_PREFS',
     SAVE_PLAYER_PREFS: 'AS_SAVE_PLAYER_PREFS',
     FETCH_TIMESTAMPS: 'AS_FETCH_TIMESTAMPS',
+    PREFETCH_SEASON: 'AS_PREFETCH_SEASON',
     SAVE_RECAP_FP: 'AS_SAVE_RECAP_FP',
     MATCH_RECAP_FP: 'AS_MATCH_RECAP_FP',
     MATCH_INTERMISSION_RECAP: 'AS_MATCH_INTERMISSION_RECAP',
@@ -41,8 +42,10 @@
   let snapshot = null;
   let currentDescriptor = null;
   let currentTimestamps = null;
-  let currentHasThemeFp = { op: false, ed: false };
+  let currentHasThemeFp = { op: false, ed: false, intermission: false };
+  let currentSeasonCachedCount = 0;
   let currentSeasonOffset = 0;
+  const seasonPrefetchTriggered = new Set();
   let lastKnownDuration = null;
   let activeFrameId = null;
   let outgoingIframeEl = null;
@@ -274,6 +277,8 @@
       descriptor: currentDescriptor,
       timestamps: currentTimestamps,
       seasonOffsetSec: currentSeasonOffset,
+      seasonCachedCount: currentSeasonCachedCount,
+      totalEpisodes: snapshot?.totalEpisodes || null,
       hasThemeFp: currentHasThemeFp,
       playerName: snapshot?.playerName || null,
       preloadReady: Boolean(preloadState?.ready),
@@ -494,7 +499,8 @@
       ready: false,
       timestamps: nextTimestamps,
       descriptor: nextDescriptor,
-      preloadTargetStart
+      preloadTargetStart,
+      preloadPostOpTarget: preloadTargetStart <= 2 && postOpEnd > 5 ? postOpEnd : 0
     };
 
     container.appendChild(iframe);
@@ -647,6 +653,59 @@
     }
   }
 
+  function scheduleSeasonLocalPrefetch() {
+    if (!snapshot?.ready || !currentDescriptor?.seasonKey || contextInvalidated) return;
+
+    // 1. Prefetch & cache ALL episodes of the current season locally on disk (once per season)
+    const curKey = `${currentDescriptor.seasonKey}:full`;
+    if (!seasonPrefetchTriggered.has(curKey)) {
+      seasonPrefetchTriggered.add(curKey);
+      sendRuntime({
+        type: MSG.PREFETCH_SEASON,
+        payload: {
+          pathname: snapshot.pathname,
+          title: snapshot.title,
+          totalEpisodes: snapshot.totalEpisodes || 25,
+          startEpisode: 1
+        }
+      }).then((res) => {
+        if (res?.ok && Number.isFinite(res.cached)) {
+          currentSeasonCachedCount = res.cached;
+          publishTabStatus();
+        }
+      });
+    }
+
+    // 2. Near end of current season (last 3 episodes): prefetch start of NEXT season (Ep 1..6) locally!
+    const remainingInSeason = (snapshot.totalEpisodes || 0) - snapshot.episodeIndex;
+    if (remainingInSeason <= 3 && snapshot.nextSeason?.url) {
+      let nextPath = '';
+      try {
+        nextPath = new URL(snapshot.nextSeason.url, location.origin).pathname;
+      } catch {
+        nextPath = String(snapshot.nextSeason.url || '');
+      }
+      const langMatch = location.pathname.match(/\/(vostfr|vf|vf1|vf2|va|vkr|vcn)\/?$/i);
+      if (langMatch && nextPath) {
+        nextPath = nextPath.replace(/\/(vostfr|vf|vf1|vf2|va|vkr|vcn)\/?$/i, `/${langMatch[1].toLowerCase()}/`);
+      }
+      const nextPrefKey = `next:${nextPath}`;
+      if (nextPath && !seasonPrefetchTriggered.has(nextPrefKey)) {
+        seasonPrefetchTriggered.add(nextPrefKey);
+        sendRuntime({
+          type: MSG.PREFETCH_SEASON,
+          payload: {
+            pathname: nextPath,
+            title: snapshot.title,
+            totalEpisodes: 6,
+            startEpisode: 1,
+            maxEpisodes: 6
+          }
+        });
+      }
+    }
+  }
+
   // --- Episode Lifecycle ---
   async function loadTimestampsForCurrent(actualDuration = null) {
     if (!snapshot?.ready) return;
@@ -686,6 +745,7 @@
       currentDescriptor = resp.descriptor;
       currentTimestamps = resp.fused;
       currentSeasonOffset = resp.seasonOffsetSec || 0;
+      if (Number.isFinite(resp.seasonCachedCount)) currentSeasonCachedCount = resp.seasonCachedCount;
       if (resp.hasThemeFp) currentHasThemeFp = resp.hasThemeFp;
       sendToActiveIframe('UPDATE_TIMESTAMPS', {
         episodeIndex: targetEpIdx,
@@ -693,6 +753,7 @@
         timestamps: currentTimestamps,
         hasThemeFp: currentHasThemeFp
       });
+      scheduleSeasonLocalPrefetch();
     } else {
       currentDescriptor = resp?.descriptor || null;
       currentTimestamps = null;
@@ -791,9 +852,11 @@
           timestamps: preloadState.timestamps,
           descriptor: preloadState.descriptor,
           playerPrefs,
+          hasThemeFp: currentHasThemeFp,
           hasNextEpisode: preloadState.episodeIndex + 1 < (snapshot?.totalEpisodes || 0),
           hasNextSeason: Boolean(settings?.autoNextSeason && snapshot?.nextSeason?.url),
           preloadTargetStart: preloadState.preloadTargetStart,
+          preloadPostOpTarget: preloadState.preloadPostOpTarget || 0,
           hostIsFullscreen: isHostFullscreen()
         });
       } else if (event === 'PRELOAD_READY') {

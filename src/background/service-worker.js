@@ -6,6 +6,8 @@ import {
   savePlayerPrefs,
   getCachedTimestamps,
   setCachedTimestamps,
+  setCachedTimestampsBatch,
+  getCachedSeasonKeys,
   clearTimestampCache,
   saveRecapFingerprint,
   getRecapFingerprint,
@@ -67,6 +69,8 @@ async function getTrackedTabIds() {
 
 // In-flight timestamp fetches deduplicated by cache key
 const inflightTimestamps = new Map();
+// Track highest prefetched episode count per seasonKey in this SW lifetime
+const prefetchedSeasonProgress = new Map();
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   deleteTabStatus(tabId);
@@ -165,9 +169,10 @@ async function fetchAndFuseForEpisode(payload) {
     }
   }
 
-  const [seasonOffsetSec, themeFps] = await Promise.all([
+  const [seasonOffsetSec, themeFps, cachedSeasonKeys] = await Promise.all([
     getSeasonOffset(seasonKey),
-    getThemeFingerprints(seasonKey)
+    getThemeFingerprints(seasonKey),
+    getCachedSeasonKeys(seasonKey)
   ]);
 
   const fused = fuseTimestamps({
@@ -184,11 +189,126 @@ async function fetchAndFuseForEpisode(payload) {
     descriptor,
     fused,
     seasonOffsetSec,
+    seasonCachedCount: cachedSeasonKeys.size,
     hasThemeFp: {
       op: themeFps.op.length > 0,
-      ed: themeFps.ed.length > 0
+      ed: themeFps.ed.length > 0,
+      intermission: themeFps.intermission.length > 0
     }
   };
+}
+
+/**
+ * Politely prefetch & cache timestamps locally on disk for an entire season
+ * (or the first N episodes of the next season when nearing a season finale).
+ */
+async function prefetchSeasonTimestamps({ pathname, title, totalEpisodes = 25, startEpisode = 1, maxEpisodes = null }) {
+  const settings = await getSettings();
+  const sampleDesc = resolveEpisodeDescriptor({
+    pathname,
+    title,
+    episodeIndex: Math.max(0, startEpisode - 1),
+    episodeLabel: `Episode ${startEpisode}`
+  });
+  if (!sampleDesc || (!sampleDesc.curated && !settings.enableOtherAnimes)) {
+    return { ok: false, cached: 0 };
+  }
+
+  const seasonKey = buildSeasonKey(sampleDesc);
+  if (!seasonKey) return { ok: false, cached: 0 };
+
+  const targetCount = Math.min(
+    60,
+    Math.max(1, maxEpisodes ? Math.min(totalEpisodes || maxEpisodes, maxEpisodes) : (totalEpisodes || 25))
+  );
+
+  // Skip if we already prefetched >= targetCount episodes for this season in this SW session
+  if ((prefetchedSeasonProgress.get(seasonKey) || 0) >= targetCount) {
+    const existing = await getCachedSeasonKeys(seasonKey);
+    return { ok: true, seasonKey, cached: existing.size, skipped: true };
+  }
+  prefetchedSeasonProgress.set(seasonKey, targetCount);
+
+  // Resolve dynamic IDs once for non-curated seasons
+  let dynIds = null;
+  if (!sampleDesc.curated && sampleDesc.supported) {
+    dynIds = await getDynamicCatalogEntry(seasonKey);
+    if (!dynIds) {
+      dynIds = await resolveDynamicAnimeIds(sampleDesc.title, sampleDesc.season, sampleDesc.partNumber);
+      if (dynIds && (dynIds.malId || dynIds.imdbId || dynIds.animeSkipShowId)) {
+        await setDynamicCatalogEntry(seasonKey, dynIds);
+      }
+    }
+  }
+
+  const showId = sampleDesc.animeSkipShowId || dynIds?.animeSkipShowId || null;
+  const [animeSkipEpisodes, existingKeys] = await Promise.all([
+    showId ? fetchAnimeSkipShow(showId) : Promise.resolve(null),
+    getCachedSeasonKeys(seasonKey)
+  ]);
+
+  const toFetch = [];
+  for (let ep = startEpisode; ep < startEpisode + targetCount; ep++) {
+    const rawKey = `${seasonKey}:e${ep}`;
+    if (!existingKeys.has(rawKey) && !inflightTimestamps.has(rawKey)) {
+      toFetch.push(ep);
+    }
+  }
+
+  let fetchedCount = 0;
+  const BATCH_SIZE = 3;
+  for (let i = 0; i < toFetch.length; i += BATCH_SIZE) {
+    const slice = toFetch.slice(i, i + BATCH_SIZE);
+    const batchResults = await Promise.all(
+      slice.map(async (ep) => {
+        const desc = resolveEpisodeDescriptor({
+          pathname,
+          title,
+          episodeIndex: ep - 1,
+          episodeLabel: `Episode ${ep}`
+        });
+        if (!desc) return null;
+        if (dynIds) {
+          desc.malId = dynIds.malId || null;
+          desc.imdbId = dynIds.imdbId || null;
+          desc.animeSkipShowId = dynIds.animeSkipShowId || null;
+          if (Number.isFinite(dynIds.imdbSeason)) desc.imdbSeason = dynIds.imdbSeason;
+          if (Number.isFinite(dynIds.imdbEpisodeOffset)) {
+            desc.imdbEpisode = desc.episode + dynIds.imdbEpisodeOffset;
+          }
+        }
+        const imdbSeason = desc.imdbSeason ?? desc.season;
+        const imdbEpisode = desc.imdbEpisode ?? desc.episode;
+        const malEpisode = desc.malEpisode ?? desc.episode;
+        const [introDb, aniSkip] = await Promise.all([
+          fetchIntroDb(desc.imdbId, imdbSeason, imdbEpisode),
+          fetchAniSkip(desc.malId, malEpisode)
+        ]);
+        const animeSkipEpisode = selectAnimeSkipEpisode(animeSkipEpisodes, {
+          season: imdbSeason,
+          episode: imdbEpisode,
+          absoluteEpisode: desc.absoluteEpisode
+        });
+        const bundle = { introDb, aniSkip, animeSkipEpisode };
+        if (introDb || aniSkip || animeSkipEpisode) {
+          return { key: `${seasonKey}:e${ep}`, data: bundle };
+        }
+        return null;
+      })
+    );
+
+    const validEntries = batchResults.filter(Boolean);
+    if (validEntries.length > 0) {
+      await setCachedTimestampsBatch(validEntries);
+      fetchedCount += validEntries.length;
+    }
+    if (i + BATCH_SIZE < toFetch.length) {
+      await new Promise((r) => setTimeout(r, 120));
+    }
+  }
+
+  const finalKeys = await getCachedSeasonKeys(seasonKey);
+  return { ok: true, seasonKey, cached: finalKeys.size, fetched: fetchedCount };
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -227,6 +347,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case MSG.FETCH_TIMESTAMPS: {
         const result = await fetchAndFuseForEpisode(msg.payload || {});
         sendResponse(result);
+        break;
+      }
+
+      case MSG.PREFETCH_SEASON: {
+        const res = await prefetchSeasonTimestamps(msg.payload || {});
+        sendResponse(res);
+        break;
+      }
+
+      case MSG.GET_SEASON_CACHE_STATS: {
+        const keys = await getCachedSeasonKeys(msg.seasonKey);
+        const fps = await getThemeFingerprints(msg.seasonKey);
+        sendResponse({
+          ok: true,
+          cachedCount: keys.size,
+          hasThemeFp: {
+            op: fps.op.length > 0,
+            ed: fps.ed.length > 0,
+            intermission: fps.intermission.length > 0
+          }
+        });
         break;
       }
 
@@ -307,10 +448,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case MSG.MATCH_THEME_FP: {
-        const { seasonKey, kind, liveWindow } = msg.payload || {};
+        const { seasonKey, kind, liveWindow, scanFullWindow } = msg.payload || {};
         const fps = await getThemeFingerprints(seasonKey);
-        const list = kind === 'ed' ? fps.ed : fps.op;
-        const match = list.length > 0 ? matchThemeAudio(list, liveWindow) : null;
+        const list = kind === 'ed' ? fps.ed : kind === 'intermission' ? fps.intermission : fps.op;
+        const opts =
+          kind === 'intermission'
+            ? {
+                scanFullWindow: true,
+                minWindowSec: 4.0,
+                minSpecCorr: 0.78,
+                minDeltaCorr: 0.72,
+                minThemeDuration: 3,
+                defaultThemeDuration: 8
+              }
+            : { scanFullWindow: Boolean(scanFullWindow) };
+        const match = list.length > 0 ? matchThemeAudio(list, liveWindow, opts) : null;
         sendResponse({ ok: true, match });
         break;
       }
@@ -376,6 +528,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       case MSG.CLEAR_CACHE: {
         animeSkipShowCache.clear();
+        prefetchedSeasonProgress.clear();
         await clearTimestampCache();
         sendResponse({ ok: true });
         break;

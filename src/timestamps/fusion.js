@@ -202,6 +202,23 @@ export function parseAnimeSkipTimeline(episode, actualDuration) {
     }
   }
 
+  // Detect mid-episode Canon->Canon split points (often the end of an untagged eyecatch in Anime-Skip, e.g. MHA S2E11/S2E13)
+  const candidateMidSplits = [];
+  if (intermissions.length === 0) {
+    for (let i = 1; i < chapters.length; i++) {
+      const prev = chapters[i - 1];
+      const curr = chapters[i];
+      if (
+        /^Canon$/i.test(prev.type) &&
+        /^Canon$/i.test(curr.type) &&
+        curr.start >= actualDuration * 0.28 &&
+        curr.start <= actualDuration * 0.75
+      ) {
+        candidateMidSplits.push(curr.start);
+      }
+    }
+  }
+
   // Rich chapter-complete timeline indicator: >= 5 chapters with Intro + Credits matching real video length (<= 6s diff)
   const isRichVerified = Boolean(
     chapters.length >= 5 &&
@@ -217,6 +234,7 @@ export function parseAnimeSkipTimeline(episode, actualDuration) {
     durationDiff,
     isRichVerified,
     chapters,
+    candidateMidSplits,
     intro: introChap ? { start: introChap.start, end: introChap.end, source: 'anime-skip', epLen: adjustedDuration } : null,
     recap: recapChap ? { start: recapChap.start, end: recapChap.end, source: 'anime-skip' } : null,
     postOpRecap,
@@ -583,6 +601,13 @@ export function fuseTimestamps({
         : [];
   const intermissions = baseIntermissions.map((seg) => applyOff(seg));
 
+  const candidateMidSplits =
+    intermissions.length === 0 && Array.isArray(asTimeline?.candidateMidSplits)
+      ? asTimeline.candidateMidSplits.map((t) =>
+          Math.max(0, Math.min(duration, round2(t + anchorDelta + manualOffset)))
+        )
+      : [];
+
   return {
     duration: round2(duration),
     recap: applyOff(recap),
@@ -597,6 +622,7 @@ export function fuseTimestamps({
       brandingOffset: asTimeline?.brandingOffset || 0,
       seasonOffsetSec: manualOffset,
       animeSkipVerified: Boolean(asTimeline?.isRichVerified),
+      candidateMidSplits,
       sourcesPresent: [
         introDb ? 'introdb' : null,
         aniSkip ? 'aniskip' : null,

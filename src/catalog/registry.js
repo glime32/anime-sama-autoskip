@@ -29,6 +29,10 @@ export const ANIME_CATALOG = Object.freeze({
         // Anime-Skip S2E11 omitted the Transition start marker before 734.61s Canon (measured exact 8s eyecatch)
         intermissions: [{ start: 718.0, end: 726.0 }]
       },
+      '2:13': {
+        // Anime-Skip S2E13 omitted the Transition start marker before 836.56s Canon (measured exact 8s eyecatch)
+        intermissions: [{ start: 819.8, end: 827.8 }]
+      },
       '2:25': {
         preferAnimeSkipCredits: true,
         hasPostCredits: true

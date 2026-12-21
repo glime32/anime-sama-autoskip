@@ -102,3 +102,18 @@ test('Theme audio matcher detects an Opening within ~7s and predicts exact 90s e
   );
   assert.equal(unrelated, null);
 });
+
+test('Offline full-window theme matcher detects an 8s Intermission eyecatch jingle with exact 8s duration', () => {
+  // Reference 8s eyecatch jingle (16 frames)
+  const jingleRef = buildTrack(16, 551122);
+  // Offline 20s mid-episode slice starting at 712s: 6s canon (12 frames) + 8s jingle at 718..726s (16 frames) + 6s canon (12 frames)
+  const sliceData = [...buildTrack(12, 102030), ...jingleRef, ...buildTrack(12, 405060)];
+  const res = matchThemeAudio(
+    [{ tag: 'ep10', stepSec: 0.5, themeDuration: 8.0, offsetFromThemeStart: 0, data: jingleRef }],
+    { startSec: 712, stepSec: 0.5, data: sliceData },
+    { scanFullWindow: true, minWindowSec: 4.0, minSpecCorr: 0.78, minDeltaCorr: 0.72, minThemeDuration: 3, defaultThemeDuration: 8 }
+  );
+  assert.ok(res !== null, 'must detect 8s eyecatch jingle across full offline window');
+  assert.ok(Math.abs(res.detectedStartSec - 718) <= 0.5, `start=${res.detectedStartSec}`);
+  assert.ok(Math.abs(res.predictedEndSec - 726) <= 0.5, `end=${res.predictedEndSec}`);
+});

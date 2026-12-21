@@ -110,7 +110,15 @@ function renderTabStatus(status) {
   const metaParts = [];
   if (d.lang) metaParts.push(d.lang.toUpperCase());
   if (status.playerName) metaParts.push(status.playerName);
-  if (ts?.meta?.sourcesPresent?.length) metaParts.push(ts.meta.sourcesPresent.join(' + '));
+  if (status.seasonCachedCount > 0) {
+    const totalTxt = status.totalEpisodes ? `/${status.totalEpisodes}` : '';
+    metaParts.push(`Local ${status.seasonCachedCount}${totalTxt}`);
+  }
+  const fpKinds = [];
+  if (status.hasThemeFp?.op) fpKinds.push('OP');
+  if (status.hasThemeFp?.intermission) fpKinds.push('Mid');
+  if (status.hasThemeFp?.ed) fpKinds.push('ED');
+  if (fpKinds.length > 0) metaParts.push(`Audio ${fpKinds.join('/')}`);
   metaEl.textContent = metaParts.join(' · ');
 
   segsEl.innerHTML = '';

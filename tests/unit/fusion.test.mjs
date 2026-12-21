@@ -363,3 +363,44 @@ test('MHA S2E10: merges post-interlude Recap chapter (Transition -> Recap -> Can
   assert.ok(fused.intermissions[0].end >= 622 && fused.intermissions[0].end <= 624);
   assert.ok(fused.intermissions[0].recapEnd >= 635 && fused.intermissions[0].recapEnd <= 637, `recapEnd=${fused.intermissions[0].recapEnd}`);
 });
+
+test('Exposes candidateMidSplits for untagged mid-episode Canon->Canon splits & S2E13 eyecatch override', () => {
+  const s2e13 = resolveEpisodeDescriptor({
+    pathname: '/catalogue/my-hero-academia/saison2/vostfr/',
+    episodeIndex: 12,
+    episodeLabel: 'Episode 13'
+  });
+  const fused13 = fuseTimestamps({
+    actualDuration: 1430.0,
+    descriptor: s2e13,
+    introDb: {
+      intro: { start_sec: 38.2, end_sec: 128.3, confidence: 1, submission_count: 3 },
+      outro: { start_sec: 1262.3, end_sec: 1352.0, confidence: 1, submission_count: 2 }
+    }
+  });
+  assert.equal(fused13.intermissions.length, 1);
+  assert.equal(fused13.intermissions[0].start, 819.8);
+  assert.equal(fused13.intermissions[0].end, 827.8);
+
+  const generic = resolveEpisodeDescriptor({
+    pathname: '/catalogue/my-hero-academia/saison3/vostfr/',
+    episodeIndex: 4,
+    episodeLabel: 'Episode 5'
+  });
+  const fusedGen = fuseTimestamps({
+    actualDuration: 1430.0,
+    descriptor: generic,
+    animeSkipEpisode: {
+      baseDuration: 1430.0,
+      timestamps: [
+        { at: 0, type: { name: 'Intro' } },
+        { at: 90, type: { name: 'Canon' } },
+        { at: 720, type: { name: 'Canon' } },
+        { at: 1310, type: { name: 'Credits' } },
+        { at: 1400, type: { name: 'Preview' } }
+      ]
+    }
+  });
+  assert.equal(fusedGen.intermissions.length, 0);
+  assert.deepEqual(fusedGen.meta.candidateMidSplits, [720]);
+});

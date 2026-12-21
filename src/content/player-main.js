@@ -425,7 +425,8 @@
 
       const skipInside = Math.max(0, startSec - segs[0].start);
       const data = computePcmFingerprint(decoded, skipInside, durationSec);
-      if (data.length < FP_BANDS * 12) return null;
+      const minFrames = durationSec <= 12 ? 6 : 12;
+      if (data.length < FP_BANDS * minFrames) return null;
 
       return {
         startSec: Math.round(startSec * 100) / 100,
@@ -800,7 +801,11 @@
 
       case 'EXTRACT_THEME_FP': {
         const { kind, startSec, endSec, tag } = payload || {};
-        const fp = await extractOfflineAudioFingerprint(startSec, 20, 2);
+        const takeDur =
+          kind === 'intermission'
+            ? Math.min(12, Math.max(4, Number.isFinite(endSec - startSec) ? endSec - startSec : 8))
+            : 20;
+        const fp = await extractOfflineAudioFingerprint(startSec, takeDur, 2);
         if (fp) {
           emitToController('THEME_FP_EXTRACTED', {
             kind,
@@ -813,6 +818,15 @@
               data: fp.data
             }
           });
+        }
+        break;
+      }
+
+      case 'SCAN_OFFLINE_THEME_WINDOW': {
+        const { kind, startSec, durationSec, maxSegments } = payload || {};
+        const fp = await extractOfflineAudioFingerprint(startSec, durationSec, maxSegments || 3);
+        if (fp) {
+          emitToController('OFFLINE_THEME_WINDOW_EXTRACTED', { kind, fingerprint: fp });
         }
         break;
       }

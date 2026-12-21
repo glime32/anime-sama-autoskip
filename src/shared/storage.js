@@ -48,9 +48,19 @@ export async function getCachedTimestamps(cacheKey) {
 }
 
 export async function setCachedTimestamps(cacheKey, data) {
+  return setCachedTimestampsBatch([{ key: cacheKey, data }]);
+}
+
+export async function setCachedTimestampsBatch(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return;
   const res = await chrome.storage.local.get(STORAGE_KEYS.TIMESTAMP_CACHE);
   const cache = res[STORAGE_KEYS.TIMESTAMP_CACHE] || {};
-  cache[cacheKey] = { cachedAt: Date.now(), data };
+  const now = Date.now();
+  for (const item of entries) {
+    if (item?.key && item.data) {
+      cache[item.key] = { cachedAt: now, data: item.data };
+    }
+  }
 
   const keys = Object.keys(cache);
   if (keys.length > MAX_TIMESTAMP_CACHE_ENTRIES) {
@@ -60,6 +70,21 @@ export async function setCachedTimestamps(cacheKey, data) {
       .forEach((k) => delete cache[k]);
   }
   await chrome.storage.local.set({ [STORAGE_KEYS.TIMESTAMP_CACHE]: cache });
+}
+
+export async function getCachedSeasonKeys(seasonKey) {
+  if (!seasonKey) return new Set();
+  const res = await chrome.storage.local.get(STORAGE_KEYS.TIMESTAMP_CACHE);
+  const cache = res[STORAGE_KEYS.TIMESTAMP_CACHE] || {};
+  const prefix = `${seasonKey}:e`;
+  const now = Date.now();
+  const out = new Set();
+  for (const k of Object.keys(cache)) {
+    if (k.startsWith(prefix) && now - (cache[k]?.cachedAt || 0) <= CACHE_TTL_MS) {
+      out.add(k);
+    }
+  }
+  return out;
 }
 
 export async function clearTimestampCache() {
@@ -92,11 +117,11 @@ export async function getRecapFingerprint(key) {
 }
 
 export async function saveThemeFingerprint(seasonKey, kind, fingerprint) {
-  if (!seasonKey || (kind !== 'op' && kind !== 'ed') || !fingerprint) return;
+  if (!seasonKey || (kind !== 'op' && kind !== 'ed' && kind !== 'intermission') || !fingerprint) return;
   const res = await chrome.storage.local.get(STORAGE_KEYS.THEME_FINGERPRINTS);
   const store = res[STORAGE_KEYS.THEME_FINGERPRINTS] || {};
   const entry = store[seasonKey] || {};
-  // Keep up to 2 themes per kind per season (handles cour-1 & cour-2 OP/ED changes cleanly!)
+  // Keep up to 2 themes per kind per season (handles cour-1 & cour-2 OP/ED/eyecatch changes cleanly!)
   const list = Array.isArray(entry[kind]) ? entry[kind] : [];
   const tag = fingerprint.tag || 'default';
   const filtered = list.filter((x) => x.tag !== tag);
@@ -116,13 +141,14 @@ export async function saveThemeFingerprint(seasonKey, kind, fingerprint) {
 }
 
 export async function getThemeFingerprints(seasonKey) {
-  if (!seasonKey) return { op: [], ed: [] };
+  if (!seasonKey) return { op: [], ed: [], intermission: [] };
   const res = await chrome.storage.local.get(STORAGE_KEYS.THEME_FINGERPRINTS);
   const store = res[STORAGE_KEYS.THEME_FINGERPRINTS] || {};
   const entry = store[seasonKey];
   return {
     op: Array.isArray(entry?.op) ? entry.op : [],
-    ed: Array.isArray(entry?.ed) ? entry.ed : []
+    ed: Array.isArray(entry?.ed) ? entry.ed : [],
+    intermission: Array.isArray(entry?.intermission) ? entry.intermission : []
   };
 }
 

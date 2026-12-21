@@ -221,10 +221,12 @@ export function matchThemeAudio(refThemes, liveWindow, opts = {}) {
   const step = liveWindow.stepSec || FP_STEP_SEC;
   const liveFrames = Math.floor(liveWindow.data.length / FP_BANDS);
   const minWindowSec = opts.minWindowSec ?? 6.5;
-  const winFrames = Math.max(10, Math.round(minWindowSec / step));
+  const winFrames = Math.max(6, Math.round(minWindowSec / step));
   const minSpecCorr = opts.minSpecCorr ?? 0.83;
   const minDeltaCorr = opts.minDeltaCorr ?? 0.76;
   const minActiveRatio = opts.minActiveRatio ?? 0.75;
+  const minThemeDuration = opts.minThemeDuration ?? 55;
+  const defaultThemeDuration = opts.defaultThemeDuration ?? 90;
 
   if (liveFrames < winFrames) return null;
 
@@ -232,8 +234,8 @@ export function matchThemeAudio(refThemes, liveWindow, opts = {}) {
   const lFeat = buildFeatures(lData, liveFrames);
   const winLen = winFrames * FP_BANDS;
 
-  // Focus on the most recent window in liveWindow so detection triggers within ~6.5s of song start
-  const lStartMin = Math.max(0, liveFrames - winFrames - 10);
+  // Scan full offline window when scanFullWindow is true; otherwise focus on the most recent window
+  const lStartMin = opts.scanFullWindow ? 0 : Math.max(0, liveFrames - winFrames - 10);
   const lStartMax = liveFrames - winFrames;
 
   let best = null;
@@ -288,7 +290,10 @@ export function matchThemeAudio(refThemes, liveWindow, opts = {}) {
           const liveTimeSec = (liveWindow.startSec || 0) + bestL * step;
           const themeOffsetSec = (ref.offsetFromThemeStart || 0) + bestR * step;
           const detectedStartSec = Math.max(0, liveTimeSec - themeOffsetSec);
-          const themeDuration = Number.isFinite(ref.themeDuration) && ref.themeDuration >= 55 ? ref.themeDuration : 90;
+          const themeDuration =
+            Number.isFinite(ref.themeDuration) && ref.themeDuration >= minThemeDuration
+              ? ref.themeDuration
+              : defaultThemeDuration;
           const predictedEndSec = detectedStartSec + themeDuration;
 
           best = {
