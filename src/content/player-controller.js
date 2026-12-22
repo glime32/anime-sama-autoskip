@@ -6,7 +6,7 @@
  * - Active mode skip state machine:
  *     Start Recap, Opening, Mid-episode Intermission (Eyecatch), Ending, Post-Credits protection, Preview
  * - Post-OP native HTTP cache prefetch & Next-Episode preload trigger
- * - 100% OFFLINE audio fingerprinting (never touches live <video> with WebAudio -> zero stutter/black screen!)
+ * - Audio recognition of repeated passages (fingerprints made by player-main.js, matched in the service worker)
  * - Mouse activity relay so persistent fullscreen button hides completely when mouse is still
  * - Volume/mute & quality preservation
  */
@@ -21,6 +21,18 @@
     /^https?:\/\/([^/]+\.)?anime-sama\.[a-z]+$/i.test(topOrigin) ||
     /^https?:\/\/([^/]+\.)?anime-sama\.[a-z]+\//i.test(ref);
   if (!isAnimeSamaTop) return;
+
+  // Après une mise à jour, l'extension remet ses scripts dans la page ouverte : l'ancien
+  // s'efface dès que le nouveau s'annonce.
+  const life = new AbortController();
+  const listen = (target, type, fn, opts = {}) => target.addEventListener(type, fn, { ...opts, signal: life.signal });
+  document.dispatchEvent(new Event('as-autoskip-releve'));
+  listen(document, 'as-autoskip-releve', () => {
+    life.abort();
+    if (mo) mo.disconnect();
+    if (helloRetryTimer) clearInterval(helloRetryTimer);
+    if (preloadAbortTimer) clearTimeout(preloadAbortTimer);
+  });
 
   const MAIN_CH = 'AS_PLAYER_MAIN';
   const HOST_CH = 'AS_IFRAME_HOST';
@@ -38,7 +50,7 @@
     playerPrefs: null,
     hasNextEpisode: false,
     hasNextSeason: false,
-    hasThemeFp: { op: false, ed: false, intermission: false, preview: false },
+    audioKinds: [],
     preloadTargetStart: 0,
     preloadPostOpTarget: 0
   };
@@ -56,17 +68,10 @@
   let receivedInitConfig = false;
   let helloRetryTimer = null;
 
-  // Offline audio fingerprint flags (zero live WebAudio!)
-  let themeExtractScheduled = false;
-  let offlineRecapHeadRequested = false;
-  let offlineRecapTailRequested = false;
-  let audioRecapMatched = false;
-  let offlineOpScanRequested = false;
-  let offlineEdScanRequested = false;
-  let offlineMidScanRequested = false;
-  let offlinePreviewScanRequested = false;
-  let opConflictVerified = false;
-  let edConflictVerified = false;
+  // Morceaux d'empreinte reçus avant de connaître l'épisode ou sa durée
+  let pendingAudio = [];
+  let audioEpoch = 0;
+  let heardUntil = 0;
 
   function resetGuards() {
     return {
@@ -79,7 +84,6 @@
       intermissionSkipped: new Set(),
       intermissionUndone: new Set(),
       intermissionPrefetched: new Set(),
-      intermissionRecapChecked: new Set(),
       edHandled: false,
       edUndone: false,
       postCreditsNextTriggered: false,
@@ -131,42 +135,107 @@
     }
   }
 
-  function requestOfflineTailFingerprint() {
-    if (offlineRecapTailRequested || isPreloadFrame || !state.settings?.audioRecapDetection) return;
-    const dur = videoEl?.duration;
-    if (!Number.isFinite(dur) || dur < 300) return;
-    const desc = state.descriptor;
-    if (!desc?.seasonKey || !Number.isInteger(desc.episode)) return;
-    offlineRecapTailRequested = true;
-    const tailEnd = state.timestamps?.ending ? state.timestamps.ending.start : dur - 95;
-    const tailStart = Math.max(0, tailEnd - 90);
-    postToMain('EXTRACT_RECAP_RANGE_FP', {
-      role: 'tail',
-      startSec: tailStart,
-      durationSec: Math.min(90, tailEnd - tailStart),
-      maxSegments: 6
-    });
+  // Passages dont on connaît la position avec certitude : ils servent de modèle aux autres épisodes
+  function trustedSegments() {
+    const ts = state.timestamps;
+    if (!ts) return [];
+    const sure = (seg) => seg && seg.source !== 'audio' && Number.isFinite(seg.end);
+    const out = [];
+    if (sure(ts.opening) && ts.opening.confidence >= 0.9) out.push({ kind: 'op', start: ts.opening.start, end: ts.opening.end });
+    if (sure(ts.ending) && ts.ending.confidence >= 0.9) out.push({ kind: 'ed', start: ts.ending.start, end: ts.ending.end });
+    if (sure(ts.intermissions?.[0])) {
+      out.push({ kind: 'intermission', start: ts.intermissions[0].start, end: ts.intermissions[0].end });
+    }
+    if (sure(ts.preview) && !ts.preview.estimated) out.push({ kind: 'preview', start: ts.preview.start, end: ts.preview.end });
+    return out;
   }
 
-  function requestOfflineHeadRecapCheck() {
-    if (offlineRecapHeadRequested || isPreloadFrame || !state.settings?.audioRecapDetection) return;
-    if (state.timestamps?.recap || audioRecapMatched || guards.recapSkipped || guards.recapUndone) return;
+  function forgetAudio() {
+    pendingAudio = [];
+    audioEpoch++;
+    heardUntil = 0;
+  }
+
+  // Les bases ignorent le résumé trouvé à l'oreille : une mise à jour ne doit pas l'effacer
+  function keepAudioRecap(next) {
+    const old = state.timestamps;
+    if (next && !next.recap && old?.recap?.source === 'audio') next.recap = old.recap;
+    return next;
+  }
+
+  function flushAudio() {
     const desc = state.descriptor;
-    if (!desc?.seasonKey || !Number.isInteger(desc.episode) || desc.episode <= 1) return;
-    offlineRecapHeadRequested = true;
-    // Extract first 60s offline from HLS segments (0 impact on live playback!)
-    postToMain('EXTRACT_RECAP_RANGE_FP', {
-      role: 'head',
-      startSec: 0,
-      durationSec: 60,
-      maxSegments: 5
-    });
+    const duration = videoEl?.duration;
+    if (!desc?.seasonKey || !Number.isInteger(desc.episode) || !(duration > 300)) return;
+    if (!state.settings?.enabled || !state.settings.audioThemeDetection) {
+      pendingAudio = [];
+      return;
+    }
+    for (const chunk of pendingAudio.splice(0)) {
+      postToHost('NOTE_AUDIO', {
+        seasonKey: desc.seasonKey,
+        episode: desc.episode,
+        duration,
+        startSec: chunk.startSec,
+        endSec: chunk.endSec,
+        words: chunk.words,
+        trusted: trustedSegments(),
+        epoch: audioEpoch
+      });
+    }
+  }
+
+  function applyAudio({ found, epoch, endSec }) {
+    if (!found || epoch !== audioEpoch) return;
+    heardUntil = Math.max(heardUntil, endSec || 0);
+    if (!state.timestamps) state.timestamps = { intermissions: [], meta: {} };
+    const ts = state.timestamps;
+    const settled = (seg) => seg && (seg.confidence || 0) >= 0.95 && seg.source !== 'audio';
+    for (const { kind, start, end } of found.segs) {
+      const seg = { start, end, source: 'audio', confidence: 0.96 };
+      if (kind === 'op' && !settled(ts.opening)) {
+        if (!ts.opening || Math.abs(ts.opening.start - start) > 1.5) {
+          guards.postOpPrefetched = false;
+          if (ts.postOpRecap && Math.abs(ts.postOpRecap.start - end) > 6) ts.postOpRecap = null;
+        }
+        ts.opening = seg;
+        if (ts.recap) ts.recap.mergesIntoOp = start >= ts.recap.end - 0.5 && start - ts.recap.end <= 3.5;
+      } else if (kind === 'ed' && !settled(ts.ending)) {
+        ts.ending = seg;
+      } else if (kind === 'intermission' && !ts.intermissions?.some((im) => im.source !== 'audio')) {
+        ts.intermissions = [{ ...ts.intermissions?.[0], ...seg }];
+      } else if (kind === 'preview' && (!ts.preview || ts.preview.estimated)) {
+        ts.preview = seg;
+      }
+    }
+    if (state.settings.audioRecapDetection) {
+      if (found.recapEnd && !ts.recap && !guards.recapUndone) {
+        const op = ts.opening;
+        const end = op && op.start < found.recapEnd ? op.start : found.recapEnd;
+        const gap = op ? op.start - end : Infinity;
+        if (end >= 8) ts.recap = { start: 0, end, source: 'audio', mergesIntoOp: gap >= 0 && gap <= 3.5 };
+      }
+      const im = ts.intermissions?.[0];
+      if (found.replay && im && !im.recapEnd && Math.abs(im.start - found.replay.start) < 2) {
+        im.recapEnd = found.replay.recapEnd;
+      }
+    }
+    if (found.segs.length || found.recapEnd || found.replay) postToHost('TIMESTAMPS_REFINED', { timestamps: ts });
+  }
+
+  // Deux bases qui se contredisent et une oreille qui n'a rien reconnu à cet endroit : on ne saute pas
+  function openingDoubtful(ts) {
+    return Boolean(
+      ts.meta?.opConflictCandidates?.length &&
+      ts.opening.source !== 'audio' &&
+      state.audioKinds.includes('op') &&
+      heardUntil >= ts.opening.start + 9
+    );
   }
 
   function triggerNextEpisode(reason) {
     if (guards.nextEpisodeTriggered || isPreloadFrame) return;
     guards.nextEpisodeTriggered = true;
-    requestOfflineTailFingerprint();
     clearPromptIfActive();
     postToHost('REQUEST_NEXT_EPISODE', { reason });
   }
@@ -181,128 +250,6 @@
       to: Math.round(targetSec * 100) / 100,
       ...extra
     });
-  }
-
-  function getBufferedAhead(v) {
-    if (!v) return 0;
-    let ahead = 0;
-    try {
-      const ct = v.currentTime;
-      for (let i = 0; i < v.buffered.length; i++) {
-        const s = v.buffered.start(i);
-        const e = v.buffered.end(i);
-        if (ct >= s - 1 && ct <= e + 0.5) {
-          ahead = Math.max(ahead, e - ct);
-        }
-      }
-    } catch {}
-    return ahead;
-  }
-
-  function scheduleSilentThemeLearning() {
-    if (isPreloadFrame || themeExtractScheduled || !state.settings?.audioThemeDetection) return;
-    const ts = state.timestamps;
-    if (!ts || !state.descriptor?.seasonKey) return;
-
-    const needOp = Boolean(ts.opening && !state.hasThemeFp?.op);
-    const needEd = Boolean(ts.ending && !state.hasThemeFp?.ed);
-    const firstIm = Array.isArray(ts.intermissions) && ts.intermissions.length > 0 ? ts.intermissions[0] : null;
-    const needMid = Boolean(firstIm && !state.hasThemeFp?.intermission);
-    const needPrev = Boolean(ts.preview && !ts.preview.estimated && !state.hasThemeFp?.preview);
-    if (!needOp && !needEd && !needMid && !needPrev) return;
-
-    themeExtractScheduled = true;
-    const jobs = [];
-    if (needOp && ts.opening) {
-      jobs.push({ kind: 'op', startSec: ts.opening.start, endSec: ts.opening.end });
-    }
-    if (needMid && firstIm) {
-      jobs.push({ kind: 'intermission', startSec: firstIm.start, endSec: firstIm.end });
-    }
-    if (needEd && ts.ending) {
-      jobs.push({ kind: 'ed', startSec: ts.ending.start, endSec: ts.ending.end });
-    }
-    if (needPrev && ts.preview) {
-      jobs.push({ kind: 'preview', startSec: ts.preview.start, endSec: ts.preview.end || ts.preview.start + 25 });
-    }
-
-    // Run one polite background job at a time only when the live video buffer is healthy (>=8s ahead)
-    // so live HLS playback NEVER contends for bandwidth!
-    const runNextJob = (idx) => {
-      if (idx >= jobs.length || isPreloadFrame) return;
-      if (document.hidden || (videoEl && !videoEl.paused && getBufferedAhead(videoEl) < 8)) {
-        setTimeout(() => runNextJob(idx), 4000);
-        return;
-      }
-      const j = jobs[idx];
-      postToMain('EXTRACT_THEME_FP', {
-        kind: j.kind,
-        startSec: j.startSec,
-        endSec: j.endSec,
-        tag: `ep${state.descriptor?.episode || 1}`
-      });
-      setTimeout(() => runNextJob(idx + 1), 4500);
-    };
-
-    setTimeout(() => runNextJob(0), 10000);
-  }
-
-  function scheduleOfflineThemeFallbacks() {
-    if (isPreloadFrame || !state.settings?.audioThemeDetection || !state.descriptor?.seasonKey) return;
-    const ts = state.timestamps;
-    if (!ts) return;
-
-    // 1. Tie-break conflicting DB OP candidates mathematically using locally saved season OP music!
-    if (
-      !opConflictVerified &&
-      state.hasThemeFp?.op &&
-      Array.isArray(ts.meta?.opConflictCandidates) &&
-      ts.meta.opConflictCandidates.length >= 2
-    ) {
-      opConflictVerified = true;
-      postToMain('VERIFY_CANDIDATES_AUDIO', {
-        kind: 'op',
-        candidates: ts.meta.opConflictCandidates
-      });
-    }
-
-    // 2. Tie-break conflicting DB ED candidates using locally saved season ED music!
-    if (
-      !edConflictVerified &&
-      state.hasThemeFp?.ed &&
-      Array.isArray(ts.meta?.edConflictCandidates) &&
-      ts.meta.edConflictCandidates.length >= 2
-    ) {
-      edConflictVerified = true;
-      postToMain('VERIFY_CANDIDATES_AUDIO', {
-        kind: 'ed',
-        candidates: ts.meta.edConflictCandidates
-      });
-    }
-
-    // 3. Missing OP in DB -> scan opening region offline with locally saved season OP music!
-    if (!ts.opening && state.hasThemeFp?.op && !offlineOpScanRequested) {
-      offlineOpScanRequested = true;
-      postToMain('SCAN_OFFLINE_THEME_WINDOW', { kind: 'op', startSec: 0, durationSec: 120, maxSegments: 6 });
-    }
-
-    // 4. Missing Intermission in DB -> scan candidate Canon->Canon mid-episode split using locally saved eyecatch jingle!
-    if (
-      (!ts.intermissions || ts.intermissions.length === 0) &&
-      state.hasThemeFp?.intermission &&
-      !offlineMidScanRequested &&
-      Array.isArray(ts.meta?.candidateMidSplits) &&
-      ts.meta.candidateMidSplits.length > 0
-    ) {
-      offlineMidScanRequested = true;
-      const splitSec = ts.meta.candidateMidSplits[0];
-      postToMain('SCAN_OFFLINE_THEME_WINDOW', {
-        kind: 'intermission',
-        startSec: Math.max(0, splitSec - 14),
-        durationSec: 18,
-        maxSegments: 3
-      });
-    }
   }
 
   // --- Preload Mode Lifecycle ---
@@ -488,6 +435,7 @@
       : null;
 
     // 1. Trigger Post-OP Native HTTP Cache Prefetch right from episode start (if OP <= 3min) or 45s before late OP!
+    // Wait until any DB OP conflict audio verification settles so we prefetch the true post-OP without contending for CDN bandwidth.
     const opPrefetchFrom = ts.opening && ts.opening.start <= 180 ? 0 : Math.max(0, (ts.opening?.start || 0) - 45);
     if (
       settings.preloadPostOpening &&
@@ -501,36 +449,6 @@
       postToMain('PREFETCH_HLS_AT', {
         time: opSkipTarget,
         count: 2
-      });
-    }
-
-    // If DB lacks ED timestamps and local ED audio fingerprint exists, scan ending window offline ~4 min before end
-    if (!ts.ending && state.hasThemeFp?.ed && settings.audioThemeDetection && !offlineEdScanRequested && t >= dur - 270) {
-      offlineEdScanRequested = true;
-      postToMain('SCAN_OFFLINE_THEME_WINDOW', {
-        kind: 'ed',
-        startSec: Math.max(0, dur - 210),
-        durationSec: 150,
-        maxSegments: 8
-      });
-    }
-
-    // If episode has post-credits without an explicit DB Preview chapter and local Preview audio fingerprint exists,
-    // scan the last 45s offline to pinpoint the exact start of "Prochain épisode" without risking cutting post-credits!
-    if (
-      ts.postCredits &&
-      (!ts.preview || ts.preview.estimated) &&
-      state.hasThemeFp?.preview &&
-      settings.audioThemeDetection &&
-      !offlinePreviewScanRequested &&
-      t >= Math.max(ts.postCredits.start - 30, dur - 90)
-    ) {
-      offlinePreviewScanRequested = true;
-      postToMain('SCAN_OFFLINE_THEME_WINDOW', {
-        kind: 'preview',
-        startSec: Math.max(ts.postCredits.start + 4, dur - 45),
-        durationSec: 45,
-        maxSegments: 4
       });
     }
 
@@ -562,11 +480,6 @@
     ) {
       guards.nextPreloadRequested = true;
       postToHost('TRIGGER_PRELOAD_NEXT', { anchorSec: preloadAnchor });
-    }
-
-    // Save offline tail fingerprint ~25s before ED (for Ep N+1 recap matching if needed)
-    if (!offlineRecapTailRequested && !videoEl.paused && t >= preloadAnchor - 25 && t < preloadAnchor) {
-      requestOfflineTailFingerprint();
     }
 
     // Avoid firing auto-skips while video is paused at t=0 before user hits Play
@@ -603,7 +516,7 @@
     }
 
     // 4. Opening (OP) Skip (extends past postOpRecap in 1 jump when skipRecap is auto!)
-    if (ts.opening && settings.skipOpening !== 'off' && !guards.opSkipped && !guards.opUndone) {
+    if (ts.opening && settings.skipOpening !== 'off' && !guards.opSkipped && !guards.opUndone && !openingDoubtful(ts)) {
       const opStart = Math.max(0, ts.opening.start - (settings.openingStartMargin || 0.15));
       if (t >= opStart && t < ts.opening.end - 2.5) {
         const target = opSkipTarget;
@@ -647,7 +560,7 @@
       }
     }
 
-    // 5. Mid-Episode Intermission / Eyecatch Skip (+ Post-Interlude Recap merge & offline audio repeat check)
+    // 5. Mid-Episode Intermission / Eyecatch Skip (+ Post-Interlude Recap merge)
     if (Array.isArray(ts.intermissions) && ts.intermissions.length > 0 && settings.skipIntermission !== 'off') {
       let inAnyIntermission = false;
       for (let i = 0; i < ts.intermissions.length; i++) {
@@ -657,19 +570,8 @@
         const mergeInterRecap = Boolean(im.recapEnd && settings.skipRecap === 'auto');
         const effectiveEnd = mergeInterRecap ? im.recapEnd : im.end;
 
-        // ~18s before intermission: check offline audio repeat if DB didn't mark post-interlude recap, or prefetch target
         if (t >= Math.max(0, im.start - 20) && t < im.start - 2 && !videoEl.paused) {
-          if (!im.recapEnd && settings.audioRecapDetection && settings.skipRecap === 'auto' && !guards.intermissionRecapChecked.has(i)) {
-            guards.intermissionRecapChecked.add(i);
-            guards.intermissionPrefetched.add(i);
-            postToMain('EXTRACT_INTERMISSION_RECAP', {
-              index: i,
-              preStart: Math.max(0, im.start - 20),
-              preDuration: Math.min(20, im.start),
-              postStart: im.end,
-              postDuration: 22
-            });
-          } else if (settings.preloadPostOpening && !guards.intermissionPrefetched.has(i)) {
+          if (settings.preloadPostOpening && !guards.intermissionPrefetched.has(i)) {
             guards.intermissionPrefetched.add(i);
             postToMain('PREFETCH_HLS_AT', { time: effectiveEnd + 0.1, count: 2 });
           }
@@ -714,8 +616,7 @@
           const target = ts.postCredits.start;
           if (settings.skipEnding === 'auto') {
             guards.edHandled = true;
-            requestOfflineTailFingerprint();
-            executeSeek(target, 'ending-postcredits', 'Ending passé · Scène post-générique', t);
+                    executeSeek(target, 'ending-postcredits', 'Ending passé · Scène post-générique', t);
             return;
           } else if (guards.activePromptKind !== 'ending') {
             guards.activePromptKind = 'ending';
@@ -788,7 +689,8 @@
     videoEl = v;
     if (mo) mo.disconnect();
 
-    v.addEventListener('loadedmetadata', () => {
+    listen(v, 'loadedmetadata', () => {
+      flushAudio();
       if (isPreloadFrame) {
         drivePreloadMode();
         startPreloadSafetyTimeout();
@@ -801,26 +703,27 @@
       }
     });
 
-    v.addEventListener('canplay', () => {
+    listen(v, 'canplay', () => {
       if (isPreloadFrame) drivePreloadMode();
-      else applySavedPlayerPrefs();
+      else {
+        applySavedPlayerPrefs();
+      }
     });
 
-    v.addEventListener('progress', () => {
+    listen(v, 'progress', () => {
       if (isPreloadFrame) drivePreloadMode();
     });
 
-    v.addEventListener('timeupdate', onTimeUpdate);
+    listen(v, 'timeupdate', onTimeUpdate);
 
-    v.addEventListener('ended', () => {
+    listen(v, 'ended', () => {
       if (isPreloadFrame) return;
-      requestOfflineTailFingerprint();
-      if (state.settings?.enabled && state.settings?.autoNextEpisode && (state.hasNextEpisode || state.hasNextSeason)) {
+        if (state.settings?.enabled && state.settings?.autoNextEpisode && (state.hasNextEpisode || state.hasNextSeason)) {
         triggerNextEpisode('video_ended');
       }
     });
 
-    v.addEventListener('volumechange', () => {
+    listen(v, 'volumechange', () => {
       if (isPreloadFrame || applyingSavedVolume || siteIntroActive) return;
       postToHost('VOLUME_CHANGED', {
         volume: Math.round(v.volume * 1000) / 1000,
@@ -828,14 +731,9 @@
       });
     });
 
-    v.addEventListener('play', () => {
+    listen(v, 'play', () => {
       if (!isPreloadFrame) {
         applySavedPlayerPrefs();
-        scheduleSilentThemeLearning();
-        scheduleOfflineThemeFallbacks();
-        if (v.currentTime < 25) {
-          setTimeout(requestOfflineHeadRecapCheck, 1200);
-        }
       }
     });
 
@@ -855,8 +753,7 @@
 
   // Relay throttled mouse movement to host so corner fullscreen button hides automatically on idle
   let lastMouseRelayTs = 0;
-  document.addEventListener(
-    'mousemove',
+  listen(document, 'mousemove',
     () => {
       if (isPreloadFrame) return;
       const now = performance.now();
@@ -868,7 +765,7 @@
   );
 
   // Listen to MAIN-world player events
-  window.addEventListener('message', (ev) => {
+  listen(window, 'message', (ev) => {
     if (ev.source !== window || !ev.data || ev.data.channel !== MAIN_CH || ev.data.dir !== 'from-main') {
       return;
     }
@@ -901,66 +798,15 @@
         postToHost('SITE_INTRO_SKIPPED', payload);
         break;
       }
-      case 'THEME_FP_EXTRACTED': {
-        if (!isPreloadFrame && payload?.fingerprint && state.descriptor?.seasonKey) {
-          state.hasThemeFp = { ...(state.hasThemeFp || {}), [payload.kind]: true };
-          postToHost('SAVE_THEME_FP', {
-            seasonKey: state.descriptor.seasonKey,
-            kind: payload.kind,
-            fingerprint: payload.fingerprint
-          });
-        }
+      case 'AUDIO_WORDS': {
+        pendingAudio.push(payload);
+        flushAudio();
         break;
       }
-      case 'OFFLINE_THEME_WINDOW_EXTRACTED': {
-        if (isPreloadFrame || !payload?.fingerprint || !state.descriptor?.seasonKey) break;
-        postToHost('MATCH_THEME_FP', {
-          seasonKey: state.descriptor.seasonKey,
-          kind: payload.kind,
-          liveWindow: payload.fingerprint,
-          scanFullWindow: true
-        });
+      case 'PREFETCH_RESULT': {
+        postToHost(event, payload);
         break;
       }
-      case 'CANDIDATE_FPS_EXTRACTED': {
-        if (isPreloadFrame || !payload?.samples || !state.descriptor?.seasonKey) break;
-        postToHost('VERIFY_CANDIDATES', {
-          seasonKey: state.descriptor.seasonKey,
-          kind: payload.kind,
-          samples: payload.samples
-        });
-        break;
-      }
-      case 'RECAP_RANGE_FP_EXTRACTED': {
-        if (isPreloadFrame || !payload?.fingerprint || !state.descriptor?.seasonKey) break;
-        const desc = state.descriptor;
-        if (payload.role === 'tail') {
-          postToHost('SAVE_RECAP_FP', {
-            key: `${desc.seasonKey}:e${desc.episode}`,
-            fingerprint: payload.fingerprint
-          });
-        } else if (payload.role === 'head' && desc.episode > 1) {
-          postToHost('MATCH_RECAP_FP', {
-            prevKey: `${desc.seasonKey}:e${desc.episode - 1}`,
-            currHead: payload.fingerprint,
-            opStartSec: state.timestamps?.opening ? state.timestamps.opening.start : null
-          });
-        }
-        break;
-      }
-      case 'INTERMISSION_RECAP_FP_EXTRACTED': {
-        if (isPreloadFrame || !payload?.preTail || !payload?.postHead) break;
-        const im = state.timestamps?.intermissions?.[payload.index];
-        if (!im || im.recapEnd) break;
-        postToHost('MATCH_INTERMISSION_RECAP', {
-          index: payload.index,
-          preTail: payload.preTail,
-          postHead: payload.postHead,
-          intermissionEndSec: im.end
-        });
-        break;
-      }
-      case 'PREFETCH_RESULT':
       case 'HLS_PLAYLIST_READY': {
         postToHost(event, payload);
         break;
@@ -971,7 +817,7 @@
   });
 
   // Listen to commands from parent host-controller.js
-  window.addEventListener('message', (ev) => {
+  listen(window, 'message', (ev) => {
     if (ev.source !== window.top || !ev.data || ev.data.channel !== HOST_CH) return;
     const { command, payload } = ev.data;
 
@@ -986,15 +832,7 @@
         if (incomingEpIdx !== null && activeEpisodeIndex !== null && incomingEpIdx !== activeEpisodeIndex) {
           guards = resetGuards();
           lastObservedTime = 0;
-          offlineRecapHeadRequested = false;
-          offlineRecapTailRequested = false;
-          audioRecapMatched = false;
-          offlineOpScanRequested = false;
-          offlineEdScanRequested = false;
-          offlineMidScanRequested = false;
-          offlinePreviewScanRequested = false;
-          opConflictVerified = false;
-          edConflictVerified = false;
+          forgetAudio();
         }
         if (incomingEpIdx !== null) activeEpisodeIndex = incomingEpIdx;
         if (payload?.autoTransitioned) {
@@ -1006,12 +844,12 @@
         }
 
         state.settings = payload?.settings || state.settings;
-        state.timestamps = payload?.timestamps ?? state.timestamps;
+        state.timestamps = keepAudioRecap(payload?.timestamps ?? state.timestamps);
         state.descriptor = payload?.descriptor ?? state.descriptor;
         state.playerPrefs = payload?.playerPrefs ?? state.playerPrefs;
         state.hasNextEpisode = Boolean(payload?.hasNextEpisode);
         state.hasNextSeason = Boolean(payload?.hasNextSeason);
-        if (payload?.hasThemeFp) state.hasThemeFp = payload.hasThemeFp;
+        if (payload?.audioKinds) state.audioKinds = payload.audioKinds;
         if (typeof payload?.preloadTargetStart === 'number') {
           state.preloadTargetStart = payload.preloadTargetStart;
         }
@@ -1031,24 +869,28 @@
           startPreloadSafetyTimeout();
         } else {
           applySavedPlayerPrefs();
-          scheduleSilentThemeLearning();
-          scheduleOfflineThemeFallbacks();
         }
+        flushAudio();
         break;
       }
 
       case 'UPDATE_TIMESTAMPS': {
+        receivedInitConfig = true;
+        if (helloRetryTimer) {
+          clearInterval(helloRetryTimer);
+          helloRetryTimer = null;
+        }
         const incomingEpIdx = typeof payload?.episodeIndex === 'number' ? payload.episodeIndex : null;
         if (incomingEpIdx !== null && activeEpisodeIndex !== null && incomingEpIdx !== activeEpisodeIndex) {
           guards = resetGuards();
           lastObservedTime = 0;
+          forgetAudio();
         }
         if (incomingEpIdx !== null) activeEpisodeIndex = incomingEpIdx;
         if (payload?.descriptor) state.descriptor = payload.descriptor;
-        state.timestamps = payload?.timestamps || null;
-        if (payload?.hasThemeFp) state.hasThemeFp = payload.hasThemeFp;
-        scheduleSilentThemeLearning();
-        scheduleOfflineThemeFallbacks();
+        state.timestamps = payload?.timestamps ? keepAudioRecap(payload.timestamps) : null;
+        if (payload?.audioKinds) state.audioKinds = payload.audioKinds;
+        flushAudio();
         break;
       }
 
@@ -1083,16 +925,6 @@
         lastObservedTime = 0;
         durationReported = 0;
         qualityApplied = false;
-        themeExtractScheduled = false;
-        offlineRecapHeadRequested = false;
-        offlineRecapTailRequested = false;
-        audioRecapMatched = false;
-        offlineOpScanRequested = false;
-        offlineEdScanRequested = false;
-        offlineMidScanRequested = false;
-        offlinePreviewScanRequested = false;
-        opConflictVerified = false;
-        edConflictVerified = false;
         endingGuardUntil = performance.now() + 4000;
         autoDismissResumeUntil = performance.now() + 8000;
 
@@ -1102,7 +934,7 @@
         if (payload?.timestamps !== undefined) state.timestamps = payload.timestamps;
         if (payload?.descriptor) state.descriptor = payload.descriptor;
         if (payload?.playerPrefs) state.playerPrefs = payload.playerPrefs;
-        if (payload?.hasThemeFp) state.hasThemeFp = payload.hasThemeFp;
+        if (payload?.audioKinds) state.audioKinds = payload.audioKinds;
         state.hasNextEpisode = Boolean(payload?.hasNextEpisode);
         state.hasNextSeason = Boolean(payload?.hasNextSeason);
 
@@ -1151,8 +983,7 @@
 
         postToMain('PLAY', {});
         if (videoEl) videoEl.play().catch(() => {});
-        scheduleSilentThemeLearning();
-        scheduleOfflineThemeFallbacks();
+        flushAudio();
 
         postToHost('ACTIVATED_OK', {
           currentTime: videoEl ? Math.round(ct * 100) / 100 : 0,
@@ -1194,108 +1025,8 @@
         break;
       }
 
-      case 'RECAP_FP_MATCH_RESULT': {
-        const match = payload?.match;
-        if (!match || audioRecapMatched || guards.recapSkipped || guards.recapUndone) break;
-        if (!videoEl || !state.settings?.enabled || state.settings.skipRecap === 'off') break;
-
-        audioRecapMatched = true;
-        const targetEnd = match.estimatedRecapEndSec;
-        const t = videoEl.currentTime;
-        if (targetEnd > t + 3 && t < targetEnd - 2) {
-          const op = state.timestamps?.opening;
-          const mergeOp = Boolean(op && op.start >= targetEnd && op.start - targetEnd <= 3.5 && state.settings.skipOpening === 'auto');
-          const finalTarget = mergeOp ? op.end + (state.settings.openingEndMargin || 0.15) : targetEnd;
-          if (state.settings.skipRecap === 'auto') {
-            guards.recapSkipped = true;
-            if (mergeOp) guards.opSkipped = true;
-            executeSeek(finalTarget, 'recap', 'Résumé détecté (audio) passé', t);
-          } else {
-            guards.activePromptKind = 'recap';
-            postToHost('SHOW_SKIP_PROMPT', {
-              kind: 'recap',
-              label: 'Passer le résumé (audio)',
-              targetSec: finalTarget
-            });
-          }
-        }
-        break;
-      }
-
-      case 'THEME_FP_MATCH_RESULT': {
-        const { kind, match } = payload || {};
-        if (!match || !state.timestamps) break;
-        if (kind === 'intermission' && (!state.timestamps.intermissions || state.timestamps.intermissions.length === 0)) {
-          state.timestamps.intermissions = [
-            {
-              start: match.detectedStartSec,
-              end: match.predictedEndSec,
-              source: 'audio-local'
-            }
-          ];
-        } else if (kind === 'op' && !state.timestamps.opening) {
-          state.timestamps.opening = {
-            start: match.detectedStartSec,
-            end: match.predictedEndSec,
-            source: 'audio-local',
-            confidence: match.confidence
-          };
-        } else if (kind === 'ed' && !state.timestamps.ending) {
-          state.timestamps.ending = {
-            start: match.detectedStartSec,
-            end: match.predictedEndSec,
-            source: 'audio-local',
-            confidence: match.confidence
-          };
-        } else if (kind === 'preview' && (!state.timestamps.preview || state.timestamps.preview.estimated)) {
-          state.timestamps.preview = {
-            start: match.detectedStartSec,
-            end: match.predictedEndSec,
-            source: 'audio-local',
-            estimated: false
-          };
-        }
-        break;
-      }
-
-      case 'CANDIDATES_VERIFIED': {
-        const { kind, winner } = payload || {};
-        if (!winner?.candidate || !state.timestamps) break;
-        if (kind === 'op' && !guards.opSkipped) {
-          state.timestamps.opening = {
-            start: winner.candidate.start,
-            end: winner.candidate.end,
-            source: `${winner.candidate.source}(audio-verified)`,
-            confidence: winner.confidence
-          };
-          if (state.settings?.preloadPostOpening) {
-            guards.postOpPrefetched = true;
-            postToMain('PREFETCH_HLS_AT', {
-              time: winner.candidate.end + (state.settings.openingEndMargin || 0.15),
-              count: 2
-            });
-          }
-        } else if (kind === 'ed' && !guards.edHandled) {
-          state.timestamps.ending = {
-            start: winner.candidate.start,
-            end: winner.candidate.end,
-            source: `${winner.candidate.source}(audio-verified)`,
-            confidence: winner.confidence
-          };
-        }
-        break;
-      }
-
-      case 'INTERMISSION_RECAP_MATCH_RESULT': {
-        const idx = payload?.index;
-        const match = payload?.match;
-        if (!match || !Number.isInteger(idx)) break;
-        const im = state.timestamps?.intermissions?.[idx];
-        if (!im || im.recapEnd) break;
-        if (match.estimatedRecapEndSec > im.end + 2 && match.estimatedRecapEndSec <= im.end + 40) {
-          im.recapEnd = Math.round(match.estimatedRecapEndSec * 100) / 100;
-          im.recapSource = 'audio';
-        }
+      case 'AUDIO_FOUND': {
+        applyAudio(payload || {});
         break;
       }
 
@@ -1304,7 +1035,7 @@
     }
   });
 
-  document.addEventListener('keydown', (e) => {
+  listen(document, 'keydown', (e) => {
     if (isPreloadFrame || e.ctrlKey || e.metaKey || e.altKey) return;
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -1326,7 +1057,7 @@
   });
   mo.observe(document.documentElement, { childList: true, subtree: true });
 
-  window.addEventListener('pagehide', () => {
+  listen(window, 'pagehide', () => {
     if (mo) mo.disconnect();
     if (preloadAbortTimer) clearTimeout(preloadAbortTimer);
     if (helloRetryTimer) clearInterval(helloRetryTimer);

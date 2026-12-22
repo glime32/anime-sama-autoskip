@@ -492,3 +492,80 @@ test('Universal engine: One Piece 150s OP accepted, bogus late 48s IntroDB recap
   assert.equal(opLong.opening.end, 150.08);
   assert.equal(opLong.intermissions.length, 1);
 });
+
+test('DB conflict prior, New Intro/Credits tagging, and persisted audioVerified overrides', () => {
+  const s2e16 = resolveEpisodeDescriptor({
+    pathname: '/catalogue/my-hero-academia/saison2/vostfr/',
+    episodeIndex: 15,
+    episodeLabel: 'Episode 16'
+  });
+
+  // Single-submission IntroDB vs duration-matched AniSkip -> prefers AniSkip as initial prior while exposing both conflicts
+  const conflictFused = fuseTimestamps({
+    actualDuration: 1430.0,
+    descriptor: s2e16,
+    introDb: {
+      intro: { start_sec: 92.83, end_sec: 182.83, confidence: 1, submission_count: 1 },
+      outro: { start_sec: 1311.18, end_sec: 1401.19, confidence: 1, submission_count: 2 }
+    },
+    aniSkip: [
+      { skipType: 'op', interval: { startTime: 27.35, endTime: 117.55 }, episodeLength: 1430.15 },
+      { skipType: 'ed', interval: { startTime: 1310, endTime: 1400 }, episodeLength: 1432 }
+    ]
+  });
+  assert.equal(conflictFused.opening.start, 27.35);
+  assert.equal(conflictFused.opening.source, 'aniskip(len-match)');
+  assert.equal(conflictFused.meta.opConflictCandidates.length, 2);
+
+  // Multi-submission IntroDB (>=2) stays initial prior even when AniSkip matches duration
+  const multiSub = fuseTimestamps({
+    actualDuration: 1430.0,
+    descriptor: s2e16,
+    introDb: {
+      intro: { start_sec: 92.83, end_sec: 182.83, confidence: 1, submission_count: 3 }
+    },
+    aniSkip: [
+      { skipType: 'op', interval: { startTime: 27.35, endTime: 117.55 }, episodeLength: 1430.15 }
+    ]
+  });
+  assert.equal(multiSub.opening.start, 92.83);
+  assert.equal(multiSub.meta.opConflictCandidates.length, 2);
+
+  // Persisted audioVerified overrides conflict & clears opConflictCandidates cleanly
+  const verifiedFused = fuseTimestamps({
+    actualDuration: 1430.0,
+    descriptor: s2e16,
+    introDb: {
+      intro: { start_sec: 92.83, end_sec: 182.83, confidence: 1, submission_count: 3 }
+    },
+    aniSkip: [
+      { skipType: 'op', interval: { startTime: 27.35, endTime: 117.55 }, episodeLength: 1430.15 }
+    ],
+    audioVerified: {
+      op: { start: 27.35, end: 117.55, source: 'aniskip(audio-verified)', confidence: 0.98 }
+    }
+  });
+  assert.equal(verifiedFused.opening.start, 27.35);
+  assert.equal(verifiedFused.opening.source, 'aniskip(audio-verified)');
+  assert.equal(verifiedFused.meta.opConflictCandidates.length, 0);
+
+  // New Intro & New Credits flag isNewTheme for multi-cour learning
+  const newThemeFused = fuseTimestamps({
+    actualDuration: 1430.0,
+    descriptor: s2e16,
+    animeSkipEpisode: {
+      baseDuration: 1430.0,
+      timestamps: [
+        { at: 0, type: { name: 'Canon' } },
+        { at: 42, type: { name: 'New Intro' } },
+        { at: 132, type: { name: 'Canon' } },
+        { at: 650, type: { name: 'Transition' } },
+        { at: 658, type: { name: 'Canon' } },
+        { at: 1310, type: { name: 'New Credits' } },
+        { at: 1400, type: { name: 'Preview' } }
+      ]
+    }
+  });
+  assert.equal(newThemeFused.opening.isNewTheme, true);
+  assert.equal(newThemeFused.ending.isNewTheme, true);
+});

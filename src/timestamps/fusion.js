@@ -241,11 +241,27 @@ export function parseAnimeSkipTimeline(episode, actualDuration) {
     isRichVerified,
     chapters,
     candidateMidSplits,
-    intro: introChap ? { start: introChap.start, end: introChap.end, source: 'anime-skip', epLen: adjustedDuration } : null,
+    intro: introChap
+      ? {
+          start: introChap.start,
+          end: introChap.end,
+          source: 'anime-skip',
+          epLen: adjustedDuration,
+          isNewTheme: /^New\s/i.test(introChap.type)
+        }
+      : null,
     recap: recapChap ? { start: recapChap.start, end: recapChap.end, source: 'anime-skip' } : null,
     postOpRecap,
     intermissions,
-    credits: creditsChap ? { start: creditsChap.start, end: creditsChap.end, source: 'anime-skip', epLen: adjustedDuration } : null,
+    credits: creditsChap
+      ? {
+          start: creditsChap.start,
+          end: creditsChap.end,
+          source: 'anime-skip',
+          epLen: adjustedDuration,
+          isNewTheme: /^New\s/i.test(creditsChap.type)
+        }
+      : null,
     postCredits: postCreditsChap ? { start: postCreditsChap.start, end: postCreditsChap.end, source: 'anime-skip', explicit: true } : null,
     preview: previewChap ? { start: previewChap.start, end: previewChap.end, source: 'anime-skip' } : null
   };
@@ -326,7 +342,8 @@ export function fuseTimestamps({
   animeSkipEpisode = null,
   actualDuration = null,
   descriptor = null,
-  seasonOffsetSec = 0
+  seasonOffsetSec = 0,
+  audioVerified = null
 }) {
   const duration =
     Number.isFinite(actualDuration) && actualDuration > 300
@@ -395,6 +412,30 @@ export function fuseTimestamps({
       source: `consensus(${picked.source})`,
       confidence: 0.92
     };
+  } else if (opCandidates.introdb && opCandidates.aniskip) {
+    // Sources disagree (>4.5s) without a verified Anime-Skip timeline:
+    // If IntroDB only has a single unverified submission and AniSkip's recorded episodeLength
+    // matches this stream's actual duration (<= 3s), prefer AniSkip as initial prior
+    // (the offline audio tie-breaker will still verify both candidates mathematically).
+    const askMatchesDur =
+      Number.isFinite(actualDuration) &&
+      Number.isFinite(opCandidates.aniskip.epLen) &&
+      Math.abs(opCandidates.aniskip.epLen - actualDuration) <= 3.0;
+    if ((opCandidates.introdb.submissions || 1) <= 1 && askMatchesDur) {
+      opening = {
+        start: opCandidates.aniskip.start,
+        end: opCandidates.aniskip.end,
+        source: 'aniskip(len-match)',
+        confidence: 0.82
+      };
+    } else {
+      opening = {
+        start: opCandidates.introdb.start,
+        end: opCandidates.introdb.end,
+        source: 'introdb',
+        confidence: 0.85
+      };
+    }
   } else if (opCandidates.introdb) {
     opening = {
       start: opCandidates.introdb.start,
@@ -418,12 +459,22 @@ export function fuseTimestamps({
     };
   }
 
+  if (opening && asTimeline?.intro?.isNewTheme) {
+    opening.isNewTheme = true;
+  }
+
   // --- 2. Anchor-align Anime-Skip timeline using verified Opening ---
   let anchorDelta = 0;
   if (opening && asTimeline?.intro) {
     const rawDelta = opening.start - asTimeline.intro.start;
     if (Math.abs(rawDelta) <= 15) {
       anchorDelta = round2(rawDelta);
+    }
+    // Un début d'opening saisi à la main peut être faux de 2 ou 3 s : s'il contredit l'ending, on garde le plus petit recalage
+    const outro = [idb.outro, ask.ed].find((seg) => isValidEd(seg, duration));
+    if (outro && asTimeline.credits) {
+      const edDelta = outro.start - asTimeline.credits.start;
+      if (Math.abs(edDelta - rawDelta) > 1 && Math.abs(edDelta) < Math.abs(rawDelta)) anchorDelta = round2(edDelta);
     }
   }
   const alignedAs = asTimeline
@@ -491,6 +542,26 @@ export function fuseTimestamps({
       source: 'consensus(aniskip+anime-skip)',
       confidence: 0.92
     };
+  } else if (edCandidates.introdb && edCandidates.aniskip) {
+    const askMatchesDur =
+      Number.isFinite(actualDuration) &&
+      Number.isFinite(edCandidates.aniskip.epLen) &&
+      Math.abs(edCandidates.aniskip.epLen - actualDuration) <= 3.0;
+    if ((edCandidates.introdb.submissions || 1) <= 1 && askMatchesDur) {
+      ending = {
+        start: edCandidates.aniskip.start,
+        end: Math.min(duration, edCandidates.aniskip.end),
+        source: 'aniskip(len-match)',
+        confidence: 0.82
+      };
+    } else {
+      ending = {
+        start: edCandidates.introdb.start,
+        end: Math.min(duration, edCandidates.introdb.end),
+        source: 'introdb',
+        confidence: 0.85
+      };
+    }
   } else if (edCandidates.introdb) {
     ending = {
       start: edCandidates.introdb.start,
@@ -512,6 +583,10 @@ export function fuseTimestamps({
       source: 'anime-skip',
       confidence: 0.78
     };
+  }
+
+  if (ending && asTimeline?.credits?.isNewTheme) {
+    ending.isNewTheme = true;
   }
 
   // --- 4. Post-Credits Scene Protection & Next-Episode Preview ---
@@ -663,30 +738,87 @@ export function fuseTimestamps({
         ]
       : [];
 
+  const finalRecap = applyOff(recap);
+  let finalOpening = applyOff(opening);
+  const finalPostOpRecap = applyOff(postOpRecap);
+  let finalIntermissions = intermissions;
+  let finalEnding = applyOff(ending);
+  const finalPostCredits = applyOff(postCredits);
+  let finalPreview = preview
+    ? applyOff({
+        start: preview.start,
+        end: preview.end,
+        source: preview.source,
+        ...(preview.estimated ? { estimated: true } : {})
+      })
+    : null;
+  let finalOpConflicts = opConflictCandidates;
+  let finalEdConflicts = edConflictCandidates;
+
+  // Honor persisted audio-verified timestamps (already aligned to real stream timeline)
+  if (audioVerified && typeof audioVerified === 'object') {
+    if (audioVerified.op && !(finalOpening?.confidence >= 0.95) && isValidOp(audioVerified.op, duration)) {
+      finalOpening = {
+        start: round2(audioVerified.op.start),
+        end: round2(audioVerified.op.end),
+        source: audioVerified.op.source || 'audio',
+        confidence: Number(audioVerified.op.confidence) || 0.96
+      };
+      finalOpConflicts = [];
+    }
+    if (audioVerified.ed && !(finalEnding?.confidence >= 0.95) && isValidEd(audioVerified.ed, duration)) {
+      finalEnding = {
+        start: round2(audioVerified.ed.start),
+        end: Math.min(duration, round2(audioVerified.ed.end)),
+        source: audioVerified.ed.source || 'audio',
+        confidence: Number(audioVerified.ed.confidence) || 0.96
+      };
+      finalEdConflicts = [];
+    }
+    if (
+      audioVerified.intermission &&
+      finalIntermissions.length === 0 &&
+      isFiniteSeg(audioVerified.intermission.start, audioVerified.intermission.end)
+    ) {
+      finalIntermissions = [
+        {
+          start: round2(audioVerified.intermission.start),
+          end: round2(audioVerified.intermission.end),
+          source: audioVerified.intermission.source || 'audio'
+        }
+      ];
+    }
+    if (
+      audioVerified.preview &&
+      (!finalPreview || finalPreview.estimated) &&
+      isFiniteSeg(audioVerified.preview.start, audioVerified.preview.end)
+    ) {
+      finalPreview = {
+        start: round2(audioVerified.preview.start),
+        end: round2(audioVerified.preview.end),
+        source: audioVerified.preview.source || 'audio',
+        estimated: false
+      };
+    }
+  }
+
   return {
     duration: round2(duration),
-    recap: applyOff(recap),
-    opening: applyOff(opening),
-    postOpRecap: applyOff(postOpRecap),
-    intermissions,
-    ending: applyOff(ending),
-    postCredits: applyOff(postCredits),
-    preview: preview
-      ? applyOff({
-          start: preview.start,
-          end: preview.end,
-          source: preview.source,
-          ...(preview.estimated ? { estimated: true } : {})
-        })
-      : null,
+    recap: finalRecap,
+    opening: finalOpening,
+    postOpRecap: finalPostOpRecap,
+    intermissions: finalIntermissions,
+    ending: finalEnding,
+    postCredits: finalPostCredits,
+    preview: finalPreview,
     meta: {
       anchorDelta,
       brandingOffset: asTimeline?.brandingOffset || 0,
       seasonOffsetSec: manualOffset,
       animeSkipVerified: Boolean(asTimeline?.isRichVerified),
       candidateMidSplits,
-      opConflictCandidates,
-      edConflictCandidates,
+      opConflictCandidates: finalOpConflicts,
+      edConflictCandidates: finalEdConflicts,
       sourcesPresent: [
         introDb ? 'introdb' : null,
         aniSkip ? 'aniskip' : null,

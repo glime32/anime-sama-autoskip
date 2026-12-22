@@ -1,3 +1,4 @@
+import './recharge-seule.js';
 import { MSG, STORAGE_KEYS } from '../shared/constants.js';
 import {
   getSettings,
@@ -7,12 +8,9 @@ import {
   getCachedTimestamps,
   setCachedTimestamps,
   setCachedTimestampsBatch,
+  saveAudioVerifiedSegment,
   getCachedSeasonKeys,
   clearTimestampCache,
-  saveRecapFingerprint,
-  getRecapFingerprint,
-  saveThemeFingerprint,
-  getThemeFingerprints,
   getSeasonOffset,
   saveSeasonOffset
 } from '../shared/storage.js';
@@ -21,12 +19,13 @@ import {
   fetchIntroDb,
   fetchAniSkip,
   fetchAnimeSkipShow,
+  clearAnimeSkipShowCache,
   selectAnimeSkipEpisode,
   resolveDynamicAnimeIds,
   searchAnimeSkipShowId
 } from '../timestamps/sources.js';
 import { fuseTimestamps } from '../timestamps/fusion.js';
-import { matchRecapAudio, matchThemeAudio } from '../timestamps/audio-matcher.js';
+import { noteAudio, clearAudio, seasonKinds } from '../timestamps/audio-segments.js';
 
 // Per-tab live status persisted in chrome.storage.session so MV3 service-worker sleep never wipes it
 const SESSION_TAB_KEY = 'as_tab_status_map_v1';
@@ -74,6 +73,39 @@ const inflightTimestamps = new Map();
 const prefetchedSeasonProgress = new Map();
 // Serialize season prefetches so rapid season switching never creates parallel network bursts
 let prefetchChain = Promise.resolve();
+
+// Helium ne remet pas les scripts dans les pages déjà ouvertes : sans ça, l'épisode en cours
+// ne serait plus sauté après une mise à jour. Avant la 2.1.0, l'ancien script ne sait pas s'effacer.
+chrome.runtime.onInstalled.addListener(async ({ reason, previousVersion }) => {
+  await chrome.storage.local.remove(['as_ts_cache_v1', 'as_recap_fp_v1', 'as_theme_fp_v1']);
+  if (reason !== 'update' || (previousVersion || '').localeCompare('2.1.0', 'en', { numeric: true }) < 0) return;
+  const host = chrome.runtime.getManifest().content_scripts.find((c) => c.js.includes('src/content/host-controller.js'));
+  for (const tab of await chrome.tabs.query({ url: host.matches })) {
+    if (tab.discarded) continue;
+    const page = { tabId: tab.id };
+    const frames = { tabId: tab.id, allFrames: true };
+    try {
+      await chrome.scripting.executeScript({ target: page, func: () => { window.asReleve = true; } });
+      await chrome.scripting.insertCSS({ target: page, files: host.css });
+      await chrome.scripting.executeScript({ target: page, files: host.js });
+      await chrome.scripting.executeScript({ target: frames, files: ['src/content/player-controller.js'] });
+    } catch {}
+  }
+});
+
+// Les morceaux d'audio arrivent un par un et passent dans l'ordre
+let audioChain = Promise.resolve();
+
+async function hear(payload) {
+  const { seasonKey, episode } = payload;
+  if (!seasonKey || !Number.isInteger(episode) || !Array.isArray(payload.words)) return null;
+  const found = await noteAudio(payload);
+  const key = `${seasonKey}:e${episode}`;
+  for (const { kind, ...seg } of found.segs) {
+    await saveAudioVerifiedSegment(key, kind, { ...seg, source: 'audio', confidence: 0.96 });
+  }
+  return found;
+}
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   deleteTabStatus(tabId);
@@ -161,15 +193,16 @@ async function fetchAndFuseForEpisode(payload) {
         const [introDb, aniSkip, animeSkipEpisodes] = await Promise.all([
           fetchIntroDb(descriptor.imdbId, imdbSeason, imdbEpisode),
           fetchAniSkip(descriptor.malId, malEpisode),
-          fetchAnimeSkipShow(descriptor.animeSkipShowId)
+          Promise.race([fetchAnimeSkipShow(descriptor.animeSkipShowId), new Promise((r) => setTimeout(r, 2500))])
         ]);
         const animeSkipEpisode = selectAnimeSkipEpisode(animeSkipEpisodes, {
           season: imdbSeason,
           episode: imdbEpisode,
           absoluteEpisode: descriptor.absoluteEpisode
         });
-        const bundle = { introDb, aniSkip, animeSkipEpisode };
-        if (introDb || aniSkip || animeSkipEpisode) {
+        const complete = ![introDb, aniSkip, animeSkipEpisodes].includes(undefined);
+        const bundle = { introDb, aniSkip, animeSkipEpisode, partial: !complete };
+        if (complete && (introDb || aniSkip || animeSkipEpisode)) {
           await setCachedTimestamps(rawKey, bundle);
         }
         return bundle;
@@ -184,9 +217,9 @@ async function fetchAndFuseForEpisode(payload) {
     }
   }
 
-  const [seasonOffsetSec, themeFps, cachedSeasonKeys] = await Promise.all([
+  const [seasonOffsetSec, audioKinds, cachedSeasonKeys] = await Promise.all([
     getSeasonOffset(seasonKey),
-    getThemeFingerprints(seasonKey),
+    seasonKinds(seasonKey),
     getCachedSeasonKeys(seasonKey)
   ]);
 
@@ -196,21 +229,18 @@ async function fetchAndFuseForEpisode(payload) {
     animeSkipEpisode: rawBundle?.animeSkipEpisode || null,
     actualDuration,
     descriptor,
-    seasonOffsetSec
+    seasonOffsetSec,
+    audioVerified: rawBundle?.audioVerified || null
   });
 
   return {
     ok: true,
+    partial: Boolean(rawBundle?.partial),
     descriptor,
     fused,
     seasonOffsetSec,
     seasonCachedCount: cachedSeasonKeys.size,
-    hasThemeFp: {
-      op: themeFps.op.length > 0,
-      ed: themeFps.ed.length > 0,
-      intermission: themeFps.intermission.length > 0,
-      preview: themeFps.preview.length > 0
-    }
+    audioKinds
   };
 }
 
@@ -314,7 +344,8 @@ async function prefetchSeasonTimestamps({ pathname, title, totalEpisodes = 25, s
           absoluteEpisode: desc.absoluteEpisode
         });
         const bundle = { introDb, aniSkip, animeSkipEpisode };
-        if (introDb || aniSkip || animeSkipEpisode) {
+        const complete = ![introDb, aniSkip, animeSkipEpisodes].includes(undefined);
+        if (complete && (introDb || aniSkip || animeSkipEpisode)) {
           return { key: `${seasonKey}:e${ep}`, data: bundle };
         }
         return null;
@@ -384,154 +415,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       case MSG.GET_SEASON_CACHE_STATS: {
         const keys = await getCachedSeasonKeys(msg.seasonKey);
-        const fps = await getThemeFingerprints(msg.seasonKey);
-        sendResponse({
-          ok: true,
-          cachedCount: keys.size,
-          hasThemeFp: {
-            op: fps.op.length > 0,
-            ed: fps.ed.length > 0,
-            intermission: fps.intermission.length > 0,
-            preview: fps.preview.length > 0
-          }
-        });
+        sendResponse({ ok: true, cachedCount: keys.size });
         break;
       }
 
-      case MSG.SAVE_RECAP_FP: {
-        const { key, fingerprint } = msg.payload || {};
-        if (key && fingerprint) {
-          await saveRecapFingerprint(key, fingerprint);
-          sendResponse({ ok: true });
-        } else {
-          sendResponse({ ok: false });
-        }
-        break;
-      }
-
-      case MSG.GET_RECAP_FP: {
-        const fp = await getRecapFingerprint(msg.key);
-        sendResponse({ ok: true, fingerprint: fp });
-        break;
-      }
-
-      case MSG.MATCH_RECAP_FP: {
-        const { prevKey, currHead, opStartSec } = msg.payload || {};
-        const prevTail = prevKey ? await getRecapFingerprint(prevKey) : null;
-        if (!prevTail) {
-          sendResponse({ ok: true, match: null });
-          break;
-        }
-        const match = matchRecapAudio(prevTail, currHead, {
-          minWindowSec: 8.0,
-          maxStartSec: 45.0
-        });
-        if (match && Number.isFinite(opStartSec) && match.estimatedRecapEndSec > opStartSec) {
-          match.estimatedRecapEndSec = opStartSec;
-        }
-        sendResponse({ ok: true, match });
-        break;
-      }
-
-      case MSG.MATCH_INTERMISSION_RECAP: {
-        const { preTail, postHead, intermissionEndSec } = msg.payload || {};
-        if (!preTail || !postHead || !Number.isFinite(intermissionEndSec)) {
-          sendResponse({ ok: true, match: null });
-          break;
-        }
-        const match = matchRecapAudio(preTail, postHead, {
-          minWindowSec: 4.0,
-          maxStartSec: intermissionEndSec + 3.5,
-          minSpecCorr: 0.80,
-          minDeltaCorr: 0.74
-        });
-        if (
-          match &&
-          match.estimatedRecapEndSec > intermissionEndSec + 2.0 &&
-          match.estimatedRecapEndSec <= intermissionEndSec + 40.0
-        ) {
-          sendResponse({ ok: true, match });
-        } else {
-          sendResponse({ ok: true, match: null });
-        }
-        break;
-      }
-
-      case MSG.SAVE_THEME_FP: {
-        const { seasonKey, kind, fingerprint } = msg.payload || {};
-        if (seasonKey && kind && fingerprint) {
-          await saveThemeFingerprint(seasonKey, kind, fingerprint);
-          sendResponse({ ok: true });
-        } else {
-          sendResponse({ ok: false });
-        }
-        break;
-      }
-
-      case MSG.GET_THEME_FPS: {
-        const fps = await getThemeFingerprints(msg.seasonKey);
-        sendResponse({ ok: true, fps });
-        break;
-      }
-
-      case MSG.MATCH_THEME_FP: {
-        const { seasonKey, kind, liveWindow, scanFullWindow } = msg.payload || {};
-        const fps = await getThemeFingerprints(seasonKey);
-        const list =
-          kind === 'ed'
-            ? fps.ed
-            : kind === 'intermission'
-              ? fps.intermission
-              : kind === 'preview'
-                ? fps.preview
-                : fps.op;
-        const opts =
-          kind === 'intermission'
-            ? {
-                scanFullWindow: true,
-                minWindowSec: 4.0,
-                minSpecCorr: 0.78,
-                minDeltaCorr: 0.72,
-                minThemeDuration: 3,
-                defaultThemeDuration: 8
-              }
-            : kind === 'preview'
-              ? {
-                  scanFullWindow: true,
-                  minWindowSec: 4.5,
-                  minSpecCorr: 0.78,
-                  minDeltaCorr: 0.72,
-                  minThemeDuration: 8,
-                  defaultThemeDuration: 25
-                }
-              : { scanFullWindow: Boolean(scanFullWindow) };
-        const match = list.length > 0 ? matchThemeAudio(list, liveWindow, opts) : null;
-        sendResponse({ ok: true, match });
-        break;
-      }
-
-      case MSG.VERIFY_CANDIDATES: {
-        const { seasonKey, kind, samples } = msg.payload || {};
-        const fps = await getThemeFingerprints(seasonKey);
-        const list = kind === 'ed' ? fps.ed : fps.op;
-        if (!list.length || !Array.isArray(samples) || samples.length === 0) {
-          sendResponse({ ok: true, winner: null });
-          break;
-        }
-        let best = null;
-        for (const s of samples) {
-          if (!s?.fingerprint || !s?.candidate) continue;
-          const m = matchThemeAudio(list, s.fingerprint, {
-            scanFullWindow: true,
-            minWindowSec: 6.0,
-            minSpecCorr: 0.78,
-            minDeltaCorr: 0.72
-          });
-          if (m && (!best || m.confidence > best.confidence)) {
-            best = { candidate: s.candidate, confidence: m.confidence };
-          }
-        }
-        sendResponse({ ok: true, winner: best });
+      case MSG.NOTE_AUDIO: {
+        audioChain = audioChain.then(() => hear(msg.payload || {})).catch(() => null);
+        sendResponse({ ok: true, found: await audioChain });
         break;
       }
 
@@ -595,7 +485,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case MSG.CLEAR_CACHE: {
-        animeSkipShowCache.clear();
+        await clearAnimeSkipShowCache();
+        await clearAudio();
         prefetchedSeasonProgress.clear();
         await clearTimestampCache();
         sendResponse({ ok: true });

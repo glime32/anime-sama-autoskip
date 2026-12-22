@@ -32,9 +32,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 export const STORAGE_KEYS = Object.freeze({
   SETTINGS: 'as_settings_v1',
   PLAYER_PREFS: 'as_player_prefs_v1',
-  TIMESTAMP_CACHE: 'as_ts_cache_v1',
-  RECAP_FINGERPRINTS: 'as_recap_fp_v1',
-  THEME_FINGERPRINTS: 'as_theme_fp_v1',
+  TIMESTAMP_CACHE: 'as_ts_cache_v2',
   SEASON_OFFSETS: 'as_season_offsets_v1',
   CATALOG_DYNAMIC: 'as_catalog_dyn_v1',
   SESSION_STATE: 'as_session_state_v1'
@@ -49,14 +47,7 @@ export const MSG = Object.freeze({
   FETCH_TIMESTAMPS: 'AS_FETCH_TIMESTAMPS',
   PREFETCH_SEASON: 'AS_PREFETCH_SEASON',
   GET_SEASON_CACHE_STATS: 'AS_GET_SEASON_CACHE_STATS',
-  SAVE_RECAP_FP: 'AS_SAVE_RECAP_FP',
-  GET_RECAP_FP: 'AS_GET_RECAP_FP',
-  MATCH_RECAP_FP: 'AS_MATCH_RECAP_FP',
-  MATCH_INTERMISSION_RECAP: 'AS_MATCH_INTERMISSION_RECAP',
-  SAVE_THEME_FP: 'AS_SAVE_THEME_FP',
-  GET_THEME_FPS: 'AS_GET_THEME_FPS',
-  MATCH_THEME_FP: 'AS_MATCH_THEME_FP',
-  VERIFY_CANDIDATES: 'AS_VERIFY_CANDIDATES',
+  NOTE_AUDIO: 'AS_NOTE_AUDIO',
   GET_SEASON_OFFSET: 'AS_GET_SEASON_OFFSET',
   SAVE_SEASON_OFFSET: 'AS_SAVE_SEASON_OFFSET',
   GET_TAB_STATUS: 'AS_GET_TAB_STATUS',
@@ -85,5 +76,3 @@ export const SANITY = Object.freeze({
 
 export const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days local persistence
 export const MAX_TIMESTAMP_CACHE_ENTRIES = 800;
-export const MAX_RECAP_FP_ENTRIES = 12;
-export const MAX_THEME_FP_SEASONS = 48;

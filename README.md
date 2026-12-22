@@ -18,14 +18,15 @@ Extension Chrome (Manifest V3) pour Anime-Sama sur Helium Browser / Chromium (Li
 
 - **Saut automatique précis** des résumés de début d'épisode, openings (y compris tardifs) et endings par fusion multi-sources (`IntroDB` + `AniSkip v2` + `Anime-Skip GraphQL`) avec filtrage des soumissions aberrantes et alignement automatique sur la durée réelle du lecteur.
 - **Protection des scènes post-générique** : saute uniquement l'ending jusqu'à la scène post-générique, puis passe à l'épisode suivant une fois celle-ci terminée.
-- **Reconnaissance audio légère (2 Hz, 8 bandes log)** :
-  - Détection inter-épisodes des résumés non référencés (fin de l'épisode N-1 vs début de l'épisode N).
-  - Extraction silencieuse d'empreintes OP/ED depuis les segments HLS `.ts` (1 fois par saison, < 1 Ko) pour détecter les génériques même sur des épisodes tout juste sortis hors base de données.
+- **Reconnaissance audio locale** : chaque segment chargé par le lecteur donne une empreinte (environ 90 Ko par épisode, 5 épisodes gardés par saison).
+  - Opening, eyecatch, ending et aperçu sont retrouvés d'un épisode à l'autre, même absents des bases ou mal placés.
+  - Sans aucune base : opening dès le 2e épisode vu, eyecatch au 3e.
+  - Limite : le tout premier épisode d'une saison sans base n'a rien à quoi se comparer, et les lecteurs MP4 (sans HLS) ne sont pas écoutés.
 - **Préchargement optimisé** :
   - Préchargement HLS post-opening (tampon borné à 2 segments, libéré immédiatement après saut).
   - Préchargement chaud de l'épisode suivant avant l'ending (muet, mis en pause dès tampon prêt -> 0 % décodage GPU/VA-API, bascule sans rechargement d'iframe).
 - **Préférences conservées** : volume/muet, qualité vidéo, hébergeur de lecteur (`Vidmoly`, `Uqload`, `VOE`, `Earnvids`, ...), langue (`VOSTFR`/`VF`) et **plein écran persistant** sur `.ct-lecteur` (touche `F` ou bouton discret en haut à droite).
-- **Optimisations MV3 & ressources** : état d'onglet persisté dans `chrome.storage.session`, déconnexion immédiate du `MutationObserver` une fois `<video>` attaché, suspension automatique de l'`AudioContext` hors fenêtres d'analyse / en pause / onglet caché, protection contre le re-saut après retour arrière manuel, nettoyage mémoire sur `pagehide`.
+- **Optimisations MV3 & ressources** : état d'onglet persisté dans `chrome.storage.session`, déconnexion immédiate du `MutationObserver` une fois `<video>` attaché, protection contre le re-saut après retour arrière manuel, nettoyage mémoire sur `pagehide`.
 - **Catalogue** : **My Hero Academia (S1–S8, VOSTFR & VF)** vérifié en priorité + profils pré-vérifiés (Jujutsu Kaisen, Attack on Titan multi-parties, Demon Slayer, Solo Leveling, Frieren, Chainsaw Man, Dandadan) + résolution dynamique **AniList GraphQL + Yuna Relations + Anime-Skip** pour le reste du catalogue.
 
 ## Installation dans Helium Browser
@@ -37,11 +38,11 @@ Extension Chrome (Manifest V3) pour Anime-Sama sur Helium Browser / Chromium (Li
 ## Tests
 
 ```bash
-# Tests unitaires (fusion, catalogue, matcher audio résumés + OP/ED)
+# Tests unitaires (fusion, catalogue, empreinte audio)
 node --test tests/unit/*.test.mjs
 
 # Tests réels end-to-end dans une instance isolée d'Helium Browser
-node tests/e2e/test_helium_live.mjs
+node tests/e2e/essai.mjs my-hero-academia/saison2 19:576:3 16:612:32
 ```
 
 ## Raccourcis

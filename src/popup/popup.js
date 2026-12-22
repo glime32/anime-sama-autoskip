@@ -114,12 +114,8 @@ function renderTabStatus(status) {
     const totalTxt = status.totalEpisodes ? `/${status.totalEpisodes}` : '';
     metaParts.push(`Local ${status.seasonCachedCount}${totalTxt}`);
   }
-  const fpKinds = [];
-  if (status.hasThemeFp?.op) fpKinds.push('OP');
-  if (status.hasThemeFp?.intermission) fpKinds.push('Mid');
-  if (status.hasThemeFp?.ed) fpKinds.push('ED');
-  if (status.hasThemeFp?.preview) fpKinds.push('PV');
-  if (fpKinds.length > 0) metaParts.push(`Audio ${fpKinds.join('/')}`);
+  const names = { op: 'OP', intermission: 'Mid', ed: 'ED', preview: 'PV' };
+  if (status.audioKinds?.length) metaParts.push(`Audio ${status.audioKinds.map((k) => names[k]).join('/')}`);
   metaEl.textContent = metaParts.join(' · ');
 
   segsEl.innerHTML = '';

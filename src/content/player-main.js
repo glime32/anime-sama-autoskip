@@ -7,7 +7,7 @@
  * - NEVER hijack or mock XMLHttpRequest/fetch segment responses (zero hls.js loader interference).
  * - NEVER attach WebAudio createMediaElementSource() to the live <video> element (zero audio clock stall).
  * - Post-OP HLS prefetch warms Chromium's native HTTP cache via clean read-only fetch().
- * - Offline MPEG-TS -> ADTS AAC -> PCM FFT extraction runs completely detached from live playback.
+ * - Audio fingerprints come from the segments the player downloads anyway (copied, never altered).
  */
 (() => {
   'use strict';
@@ -22,8 +22,7 @@
   if (!isAnimeSamaTop) return;
 
   const CHANNEL = 'AS_PLAYER_MAIN';
-  const FP_BANDS = 8;
-  const FP_STEP_SEC = 0.5;
+  const { FP_RATE, FP_SIZE, FP_HOP, FP_FPS, fingerprint } = globalThis.asFingerprint;
 
   let hlsSegments = []; // [{ url, start, end, duration }]
   let pendingPrefetch = null;
@@ -113,6 +112,9 @@
 
     if (segs.length > 5) {
       hlsSegments = segs;
+      heardSegments.clear();
+      ptsBase = null;
+      lastPcm = null;
       emitToController('HLS_PLAYLIST_READY', {
         segmentCount: segs.length,
         totalDuration: Math.round(cursor * 100) / 100
@@ -184,7 +186,9 @@
     const startIdx = hlsSegments.findIndex((s) => s.end > Math.max(0, targetSec - 0.5));
     if (startIdx < 0) return;
 
-    const targets = hlsSegments.slice(startIdx, startIdx + Math.min(count, 2));
+    // On large (>=15s) HLS segments (e.g. 20s / 16MB chunks), 1 segment already provides 20s of post-skip buffer!
+    const effCount = hlsSegments[startIdx].duration >= 15 ? 1 : Math.min(count, 2);
+    const targets = hlsSegments.slice(startIdx, startIdx + effCount);
     let fetched = 0;
     let totalBytes = 0;
 
@@ -214,7 +218,52 @@
     });
   }
 
-  // --- Offline MPEG-TS -> ADTS AAC -> 2 Hz 8-band Hann-FFT Extractor (0 impact on live <video>!) ---
+  const heardSegments = new Set();
+  let ptsBase = null;
+  let lastPcm = null;
+  let listenChain = Promise.resolve();
+
+  // La playlist avance d'environ 1,6 s de moins que le lecteur : seul l'horodatage du flux
+  // donne la vraie position (hls.js cale son horloge sur le premier segment reçu).
+  function hearSegment(url, buffer) {
+    const idx = hlsSegments.findIndex((s) => s.url === url);
+    if (idx < 0 || heardSegments.has(idx)) return;
+    const audio = extractAdtsAacFromTs(buffer);
+    if (!audio || audio.pts === null) return;
+    heardSegments.add(idx);
+    if (ptsBase === null) ptsBase = audio.pts - hlsSegments[idx].start;
+    const startSec = audio.pts - ptsBase;
+    listenChain = listenChain.then(() => fingerprintSegment(idx, startSec, audio.data)).catch(() => {});
+  }
+
+  async function fingerprintSegment(idx, startSec, aac) {
+    const ctx = new OfflineAudioContext(1, 1, FP_RATE);
+    const decoded = await ctx.decodeAudioData(aac);
+    const left = decoded.getChannelData(0);
+    const right = decoded.numberOfChannels > 1 ? decoded.getChannelData(1) : left;
+    // Fin du segment précédent, pour ne pas laisser de trou à la jointure
+    const before = lastPcm?.idx === idx - 1 ? lastPcm.pcm.subarray(-(FP_SIZE + FP_HOP)) : new Float32Array(0);
+    const pcm = new Float32Array(before.length + left.length);
+    pcm.set(before);
+    for (let i = 0; i < left.length; i++) pcm[before.length + i] = (left[i] + right[i]) / 2;
+    lastPcm = { idx, pcm };
+
+    // Par tranches, pour ne jamais bloquer la page du lecteur
+    const words = [0];
+    const slice = 24;
+    const total = Math.floor((pcm.length - FP_SIZE) / FP_HOP) + 1;
+    for (let f = 0; f + 1 < total; f += slice) {
+      const part = pcm.subarray(f * FP_HOP, Math.min(pcm.length, (f + slice) * FP_HOP + FP_SIZE));
+      words.push(...fingerprint(part).subarray(1));
+      await new Promise((r) => setTimeout(r));
+    }
+    emitToController('AUDIO_WORDS', {
+      startSec: Math.round((startSec - before.length / FP_RATE) * 1000) / 1000,
+      endSec: startSec + left.length / FP_RATE,
+      words
+    });
+  }
+
   function extractAdtsAacFromTs(buffer) {
     const bytes = new Uint8Array(buffer);
     const len = bytes.length;
@@ -228,6 +277,7 @@
     let audioPid = -1;
     const chunks = [];
     let totalBytes = 0;
+    let pts = null;
 
     for (let i = offset; i + 188 <= len; i += 188) {
       if (bytes[i] !== 0x47) continue;
@@ -286,6 +336,16 @@
           bytes[pStart + 1] === 0x00 &&
           bytes[pStart + 2] === 0x01
         ) {
+          if (pts === null && bytes[pStart + 7] & 0x80) {
+            const p = pStart + 9;
+            pts =
+              ((bytes[p] & 0x0e) * 0x20000000 +
+                (bytes[p + 1] << 22) +
+                ((bytes[p + 2] & 0xfe) << 14) +
+                (bytes[p + 3] << 7) +
+                (bytes[p + 4] >> 1)) /
+              90000;
+          }
           pStart += 9 + bytes[pStart + 8];
         }
         if (pStart < end) {
@@ -303,141 +363,7 @@
       out.set(c, cursor);
       cursor += c.byteLength;
     }
-    return out.buffer;
-  }
-
-  function computePcmFingerprint(audioBuffer, skipSec, takeSec) {
-    const N = 1024;
-    const sr = audioBuffer.sampleRate || 44100;
-    const ch0 = audioBuffer.getChannelData(0);
-    const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : null;
-    const edges = [80, 150, 260, 440, 740, 1200, 2000, 3000, 4200];
-    const binHz = sr / N;
-
-    const re = new Float32Array(N);
-    const im = new Float32Array(N);
-    const hann = new Float32Array(N);
-    for (let i = 0; i < N; i++) hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (N - 1)));
-
-    const data = [];
-    const maxSec = Math.min(audioBuffer.duration - 0.1, skipSec + takeSec);
-
-    for (let t = Math.max(0, skipSec); t <= maxSec; t += FP_STEP_SEC) {
-      const startSample = Math.floor(t * sr);
-      if (startSample + N > ch0.length) break;
-
-      for (let i = 0; i < N; i++) {
-        const s = ch1 ? 0.5 * (ch0[startSample + i] + ch1[startSample + i]) : ch0[startSample + i];
-        re[i] = s * hann[i];
-        im[i] = 0;
-      }
-
-      for (let i = 1, j = 0; i < N; i++) {
-        let bit = N >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) {
-          const tr = re[i]; re[i] = re[j]; re[j] = tr;
-        }
-      }
-      for (let len = 2; len <= N; len <<= 1) {
-        const ang = (-2 * Math.PI) / len;
-        const wRe = Math.cos(ang);
-        const wIm = Math.sin(ang);
-        for (let i = 0; i < N; i += len) {
-          let curRe = 1;
-          let curIm = 0;
-          const half = len >> 1;
-          for (let j = 0; j < half; j++) {
-            const uRe = re[i + j];
-            const uIm = im[i + j];
-            const vRe = re[i + j + half] * curRe - im[i + j + half] * curIm;
-            const vIm = re[i + j + half] * curIm + im[i + j + half] * curRe;
-            re[i + j] = uRe + vRe;
-            im[i + j] = uIm + vIm;
-            re[i + j + half] = uRe - vRe;
-            im[i + j + half] = uIm - vIm;
-            const nRe = curRe * wRe - curIm * wIm;
-            curIm = curRe * wIm + curIm * wRe;
-            curRe = nRe;
-          }
-        }
-      }
-
-      for (let b = 0; b < FP_BANDS; b++) {
-        const lo = Math.max(1, Math.floor(edges[b] / binHz));
-        const hi = Math.min(N / 2 - 1, Math.max(lo + 1, Math.ceil(edges[b + 1] / binHz)));
-        let sum = 0;
-        for (let k = lo; k <= hi; k++) {
-          const mag = Math.hypot(re[k], im[k]) / N;
-          const db = 20 * Math.log10(Math.max(mag, 1e-6));
-          const byte = Math.max(0, Math.min(255, Math.round(((db + 100) / 70) * 255)));
-          sum += byte;
-        }
-        data.push(Math.round(sum / (hi - lo + 1)));
-      }
-    }
-
-    return data;
-  }
-
-  async function extractOfflineAudioFingerprint(startSec, durationSec, maxSegments = 2) {
-    if (!origFetch || !Number.isFinite(startSec) || !Number.isFinite(durationSec) || durationSec <= 0) return null;
-    if (hlsSegments.length === 0) await discoverPlaylistFromPerformance();
-    if (hlsSegments.length === 0) return null;
-
-    const startIdx = hlsSegments.findIndex((s) => s.end > Math.max(0, startSec + 0.1));
-    if (startIdx < 0) return null;
-
-    const segs = [];
-    for (let i = startIdx; i < hlsSegments.length && segs.length < maxSegments; i++) {
-      segs.push(hlsSegments[i]);
-      if (hlsSegments[i].end >= startSec + durationSec) break;
-    }
-    if (segs.length === 0) return null;
-
-    try {
-      const aacBuffers = [];
-      let totalAac = 0;
-      for (const seg of segs) {
-        const resp = await origFetch(seg.url, { cache: 'default' });
-        if (!resp.ok) return null;
-        const tsBuf = await resp.arrayBuffer();
-        const aac = extractAdtsAacFromTs(tsBuf);
-        if (aac) {
-          aacBuffers.push(new Uint8Array(aac));
-          totalAac += aac.byteLength;
-        }
-      }
-      if (totalAac < 2048) return null;
-
-      const merged = new Uint8Array(totalAac);
-      let pos = 0;
-      for (const b of aacBuffers) {
-        merged.set(b, pos);
-        pos += b.byteLength;
-      }
-
-      const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-      if (!OfflineCtx) return null;
-      const tmpCtx = new OfflineCtx(1, 44100, 44100);
-      const decoded = await tmpCtx.decodeAudioData(merged.buffer.slice(0));
-
-      const skipInside = Math.max(0, startSec - segs[0].start);
-      const data = computePcmFingerprint(decoded, skipInside, durationSec);
-      const minFrames = durationSec <= 12 ? 6 : 12;
-      if (data.length < FP_BANDS * minFrames) return null;
-
-      return {
-        startSec: Math.round(startSec * 100) / 100,
-        endSec: Math.round((startSec + (data.length / FP_BANDS) * FP_STEP_SEC) * 100) / 100,
-        stepSec: FP_STEP_SEC,
-        bands: FP_BANDS,
-        data
-      };
-    } catch {
-      return null;
-    }
+    return { data: out.buffer, pts };
   }
 
   // --- Passive read-only .m3u8 listeners (NEVER alters any network request or response!) ---
@@ -445,6 +371,11 @@
     window.fetch = function (input, init) {
       const url = typeof input === 'string' ? input : input?.url || '';
       const promise = origFetch(input, init);
+      if (hlsSegments.some((seg) => seg.url === url)) {
+        promise
+          .then((resp) => resp.ok && resp.clone().arrayBuffer().then((buf) => hearSegment(url, buf)))
+          .catch(() => {});
+      }
       if (url && /\.m3u8(\?|$)/i.test(url) && !/iframes/i.test(url)) {
         promise
           .then((resp) => {
@@ -463,6 +394,15 @@
       this.__asMethod = String(method || 'GET').toUpperCase();
     } catch {
       this.__asUrl = '';
+    }
+    if (!this.__asHeard) {
+      this.__asHeard = true;
+      // Posé avant l'écouteur de hls.js, qui vide ensuite le tampon en le passant à son worker
+      this.addEventListener('readystatechange', () => {
+        if (this.readyState !== 4 || this.status < 200 || this.status >= 300) return;
+        if (this.responseType !== 'arraybuffer' || !this.response) return;
+        try { hearSegment(this.__asUrl, this.response); } catch {}
+      });
     }
     return origXhrOpen.call(this, method, url, ...rest);
   };
@@ -799,77 +739,6 @@
         break;
       }
 
-      case 'EXTRACT_THEME_FP': {
-        const { kind, startSec, endSec, tag } = payload || {};
-        const takeDur =
-          kind === 'intermission'
-            ? Math.min(12, Math.max(4, Number.isFinite(endSec - startSec) ? endSec - startSec : 8))
-            : kind === 'preview'
-              ? Math.min(16, Math.max(6, Number.isFinite(endSec - startSec) ? endSec - startSec : 14))
-              : 20;
-        const fp = await extractOfflineAudioFingerprint(startSec, takeDur, 2);
-        if (fp) {
-          emitToController('THEME_FP_EXTRACTED', {
-            kind,
-            fingerprint: {
-              tag: tag || `${kind}-${Math.round(endSec - startSec)}`,
-              stepSec: fp.stepSec,
-              bands: fp.bands,
-              offsetFromThemeStart: 0,
-              themeDuration: Math.round((endSec - startSec) * 100) / 100,
-              data: fp.data
-            }
-          });
-        }
-        break;
-      }
-
-      case 'SCAN_OFFLINE_THEME_WINDOW': {
-        const { kind, startSec, durationSec, maxSegments } = payload || {};
-        const fp = await extractOfflineAudioFingerprint(startSec, durationSec, maxSegments || 3);
-        if (fp) {
-          emitToController('OFFLINE_THEME_WINDOW_EXTRACTED', { kind, fingerprint: fp });
-        }
-        break;
-      }
-
-      case 'VERIFY_CANDIDATES_AUDIO': {
-        const { kind, candidates } = payload || {};
-        if (!Array.isArray(candidates) || candidates.length === 0) break;
-        const samples = await Promise.all(
-          candidates.slice(0, 3).map(async (c) => {
-            const fp = await extractOfflineAudioFingerprint(Math.max(0, c.start - 2), 18, 2);
-            return fp ? { candidate: c, fingerprint: fp } : null;
-          })
-        );
-        const valid = samples.filter(Boolean);
-        if (valid.length > 0) {
-          emitToController('CANDIDATE_FPS_EXTRACTED', { kind, samples: valid });
-        }
-        break;
-      }
-
-      case 'EXTRACT_RECAP_RANGE_FP': {
-        const { role, startSec, durationSec, maxSegments } = payload || {};
-        const fp = await extractOfflineAudioFingerprint(startSec, durationSec, maxSegments || 4);
-        if (fp) {
-          emitToController('RECAP_RANGE_FP_EXTRACTED', { role, fingerprint: fp });
-        }
-        break;
-      }
-
-      case 'EXTRACT_INTERMISSION_RECAP': {
-        const { index, preStart, preDuration, postStart, postDuration } = payload || {};
-        const [preTail, postHead] = await Promise.all([
-          extractOfflineAudioFingerprint(preStart, preDuration, 3),
-          extractOfflineAudioFingerprint(postStart, postDuration, 3)
-        ]);
-        if (preTail && postHead) {
-          emitToController('INTERMISSION_RECAP_FP_EXTRACTED', { index, preTail, postHead });
-        }
-        break;
-      }
-
       case 'SET_FS_CONFIG': {
         if (typeof payload?.preserveFullscreen === 'boolean') {
           preserveFullscreenEnabled = payload.preserveFullscreen;
@@ -913,6 +782,7 @@
     clearInterval(hookTimer);
     prefetchedUrls.clear();
     hlsSegments = [];
+    lastPcm = null;
     pendingPrefetch = null;
   });
 })();

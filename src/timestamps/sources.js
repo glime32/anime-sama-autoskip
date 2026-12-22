@@ -1,15 +1,17 @@
 const ANIME_SKIP_CLIENT_ID = 'ZGfO0sMF3eCwLYf8yMSCJjlynwNGRXWE';
 const FETCH_TIMEOUT_MS = 5000;
 
+// undefined = le service n'a pas répondu (à redemander) ; null = il n'a rien pour cet épisode
 async function fetchJsonWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const resp = await fetch(url, { ...options, signal: controller.signal });
-    if (!resp.ok) return null;
+    if (resp.status === 404) return null;
+    if (!resp.ok) return undefined;
     return await resp.json();
   } catch {
-    return null;
+    return undefined;
   } finally {
     clearTimeout(timer);
   }
@@ -33,21 +35,49 @@ export async function fetchAniSkip(malId, episode) {
     `https://api.aniskip.com/v2/skip-times/${malId}/${episode}` +
     '?types[]=op&types[]=ed&types[]=mixed-op&types[]=mixed-ed&types[]=recap&episodeLength=0';
   const data = await fetchJsonWithTimeout(url);
-  if (!data || !data.found || !Array.isArray(data.results)) return null;
+  if (data === undefined) return undefined;
+  if (!data?.found || !Array.isArray(data.results)) return null;
   return data.results;
 }
 
+const SHOW_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const showKey = (showId) => `as_show:${showId}`;
 const animeSkipShowCache = new Map();
 
-/**
- * Fetch all episodes & chapter timelines for a show from Anime-Skip GraphQL (cached per showId).
- */
-export async function fetchAnimeSkipShow(showId) {
-  if (!showId) return null;
-  if (animeSkipShowCache.has(showId)) {
-    return animeSkipShowCache.get(showId);
-  }
+export async function clearAnimeSkipShowCache() {
+  animeSkipShowCache.clear();
+  const { as_shows = [] } = await chrome.storage.local.get('as_shows');
+  await chrome.storage.local.remove(['as_shows', ...as_shows]);
+}
 
+/**
+ * Tous les épisodes d'une série sur Anime-Skip, gardés sur le disque 7 jours :
+ * le service met de 0,2 à 20 s à répondre.
+ */
+export function fetchAnimeSkipShow(showId) {
+  if (!showId) return Promise.resolve(null);
+  if (!animeSkipShowCache.has(showId)) {
+    const pending = readOrFetchShow(showId);
+    animeSkipShowCache.set(showId, pending);
+    pending.then((episodes) => { if (!episodes) animeSkipShowCache.delete(showId); });
+  }
+  return animeSkipShowCache.get(showId);
+}
+
+async function readOrFetchShow(showId) {
+  const key = showKey(showId);
+  const saved = (await chrome.storage.local.get(key))[key];
+  if (saved && Date.now() - saved.at < SHOW_TTL_MS) return saved.episodes;
+  const episodes = await downloadShow(showId);
+  if (!episodes) return saved?.episodes;
+  const { as_shows = [] } = await chrome.storage.local.get('as_shows');
+  const shows = [key, ...as_shows.filter((k) => k !== key)];
+  if (shows.length > 12) await chrome.storage.local.remove(shows.splice(12));
+  await chrome.storage.local.set({ as_shows: shows, [key]: { at: Date.now(), episodes } });
+  return episodes;
+}
+
+async function downloadShow(showId) {
   const query = `
     query($showId: ID!) {
       findEpisodesByShowId(showId: $showId) {
@@ -76,14 +106,11 @@ export async function fetchAnimeSkipShow(showId) {
       },
       body: JSON.stringify({ query, variables: { showId } })
     },
-    6500
+    28000
   );
 
   const episodes = data?.data?.findEpisodesByShowId;
-  if (!Array.isArray(episodes)) return null;
-
-  animeSkipShowCache.set(showId, episodes);
-  return episodes;
+  return Array.isArray(episodes) ? episodes : undefined;
 }
 
 export function selectAnimeSkipEpisode(episodes, { season, episode, absoluteEpisode }) {

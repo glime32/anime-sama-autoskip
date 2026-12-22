@@ -11,6 +11,18 @@
 (() => {
   'use strict';
 
+  // Après une mise à jour, l'extension remet ses scripts dans la page ouverte : l'ancien
+  // s'efface dès que le nouveau s'annonce.
+  const life = new AbortController();
+  const listen = (target, type, fn, opts = {}) => target.addEventListener(type, fn, { ...opts, signal: life.signal });
+  document.dispatchEvent(new Event('as-autoskip-releve'));
+  listen(document, 'as-autoskip-releve', () => {
+    life.abort();
+    contextInvalidated = true;
+    destroyPreloader();
+    for (const el of [hudRoot, nextBannerEl, cornerFsBtn, statusChipEl]) el?.remove();
+  });
+
   const HOST_BRIDGE = 'AS_HOST_BRIDGE';
   const IFRAME_CH = 'AS_IFRAME_HOST';
 
@@ -21,12 +33,7 @@
     SAVE_PLAYER_PREFS: 'AS_SAVE_PLAYER_PREFS',
     FETCH_TIMESTAMPS: 'AS_FETCH_TIMESTAMPS',
     PREFETCH_SEASON: 'AS_PREFETCH_SEASON',
-    SAVE_RECAP_FP: 'AS_SAVE_RECAP_FP',
-    MATCH_RECAP_FP: 'AS_MATCH_RECAP_FP',
-    MATCH_INTERMISSION_RECAP: 'AS_MATCH_INTERMISSION_RECAP',
-    SAVE_THEME_FP: 'AS_SAVE_THEME_FP',
-    MATCH_THEME_FP: 'AS_MATCH_THEME_FP',
-    VERIFY_CANDIDATES: 'AS_VERIFY_CANDIDATES',
+    NOTE_AUDIO: 'AS_NOTE_AUDIO',
     SAVE_SEASON_OFFSET: 'AS_SAVE_SEASON_OFFSET',
     UPDATE_TAB_STATUS: 'AS_UPDATE_TAB_STATUS',
     PING_TAB_STATUS: 'AS_PING_TAB_STATUS',
@@ -43,7 +50,7 @@
   let snapshot = null;
   let currentDescriptor = null;
   let currentTimestamps = null;
-  let currentHasThemeFp = { op: false, ed: false, intermission: false, preview: false };
+  let currentAudioKinds = [];
   let currentSeasonCachedCount = 0;
   let currentSeasonOffset = 0;
   const seasonPrefetchTriggered = new Set();
@@ -210,8 +217,8 @@
         e.stopPropagation();
         toggleHostFullscreen(true);
       });
-      container.addEventListener('mousemove', markMouseActive, { passive: true });
-      container.addEventListener('mouseleave', () => {
+      listen(container, 'mousemove', markMouseActive, { passive: true });
+      listen(container, 'mouseleave', () => {
         if (mouseIdleTimer) clearTimeout(mouseIdleTimer);
         container.classList.remove('as-user-active');
       });
@@ -280,7 +287,7 @@
       seasonOffsetSec: currentSeasonOffset,
       seasonCachedCount: currentSeasonCachedCount,
       totalEpisodes: snapshot?.totalEpisodes || null,
-      hasThemeFp: currentHasThemeFp,
+      audioKinds: currentAudioKinds,
       playerName: snapshot?.playerName || null,
       preloadReady: Boolean(preloadState?.ready),
       preloadEpisode: preloadState?.episodeLabel || null,
@@ -410,7 +417,7 @@
     }
   }
 
-  document.addEventListener('fullscreenchange', () => {
+  listen(document, 'fullscreenchange', () => {
     const active = isHostFullscreen();
     const container = getPlayerContainer();
     if (container) container.classList.toggle('as-is-fullscreen', active);
@@ -499,6 +506,7 @@
       frameId: null,
       ready: false,
       timestamps: nextTimestamps,
+      partial: Boolean(tsResp?.partial),
       descriptor: nextDescriptor,
       preloadTargetStart,
       preloadPostOpTarget: preloadTargetStart <= 2 && postOpEnd > 5 ? postOpEnd : 0
@@ -564,7 +572,7 @@
           timestamps: currentTimestamps,
           descriptor: currentDescriptor,
           playerPrefs,
-          hasThemeFp: currentHasThemeFp,
+          audioKinds: currentAudioKinds,
           hasNextEpisode: snapshot.hasNextEpisode,
           hasNextSeason: Boolean(settings?.autoNextSeason && snapshot?.nextSeason?.url),
           hostIsFullscreen: isHostFullscreen()
@@ -595,7 +603,7 @@
         }
         publishTabStatus();
         // If preloader had missed timestamps transiently, fetch them immediately now!
-        if (!currentTimestamps) {
+        if (!currentTimestamps || pre.partial) {
           loadTimestampsForCurrent(null);
         }
         return;
@@ -708,7 +716,7 @@
   }
 
   // --- Episode Lifecycle ---
-  async function loadTimestampsForCurrent(actualDuration = null) {
+  async function loadTimestampsForCurrent(actualDuration = null, tries = 0) {
     if (!snapshot?.ready) return;
     const seq = ++episodeLoadSeq;
     const targetEpIdx = snapshot.episodeIndex;
@@ -743,16 +751,22 @@
     }
 
     if (resp?.ok) {
+      // Une base lente n'a pas encore répondu : on part avec le reste et on redemande
+      if (resp.partial && tries < 8) {
+        setTimeout(() => {
+          if (seq === episodeLoadSeq) loadTimestampsForCurrent(actualDuration, tries + 1);
+        }, 4000);
+      }
       currentDescriptor = resp.descriptor;
       currentTimestamps = resp.fused;
       currentSeasonOffset = resp.seasonOffsetSec || 0;
       if (Number.isFinite(resp.seasonCachedCount)) currentSeasonCachedCount = resp.seasonCachedCount;
-      if (resp.hasThemeFp) currentHasThemeFp = resp.hasThemeFp;
+      currentAudioKinds = resp.audioKinds || [];
       sendToActiveIframe('UPDATE_TIMESTAMPS', {
         episodeIndex: targetEpIdx,
         descriptor: currentDescriptor,
         timestamps: currentTimestamps,
-        hasThemeFp: currentHasThemeFp
+        audioKinds: currentAudioKinds,
       });
       scheduleSeasonLocalPrefetch();
     } else {
@@ -792,7 +806,7 @@
       timestamps: currentTimestamps,
       descriptor: currentDescriptor,
       playerPrefs,
-      hasThemeFp: currentHasThemeFp,
+      audioKinds: currentAudioKinds,
       hasNextEpisode: Boolean(snapshot.hasNextEpisode),
       hasNextSeason: Boolean(settings?.autoNextSeason && snapshot.nextSeason?.url),
       hostIsFullscreen: isHostFullscreen()
@@ -800,7 +814,7 @@
   }
 
   // --- Host-Main Bridge Listener ---
-  window.addEventListener('message', async (ev) => {
+  listen(window, 'message', async (ev) => {
     if (ev.source !== window || !ev.data || ev.data.channel !== HOST_BRIDGE) return;
 
     if (ev.data.dir === 'from-main' && ev.data.reqId) {
@@ -832,8 +846,21 @@
     }
   });
 
+  async function noteAudio(iframe, payload) {
+    const res = await sendRuntime({ type: MSG.NOTE_AUDIO, payload });
+    sendToIframe(iframe, 'AUDIO_FOUND', { found: res?.found || null, epoch: payload.epoch, endSec: payload.endSec });
+  }
+
+  const settingsReady = Promise.all([
+    sendRuntime({ type: MSG.GET_SETTINGS }),
+    sendRuntime({ type: MSG.GET_PLAYER_PREFS })
+  ]).then(([setResp, prefResp]) => {
+    settings = setResp?.settings || {};
+    playerPrefs = prefResp?.prefs || {};
+  });
+
   // --- Player Iframe Messages Listener ---
-  window.addEventListener('message', async (ev) => {
+  listen(window, 'message', async (ev) => {
     if (!ev.data || ev.data.channel !== IFRAME_CH) return;
     const { frameId, isPreload, event, payload } = ev.data;
 
@@ -853,7 +880,7 @@
           timestamps: preloadState.timestamps,
           descriptor: preloadState.descriptor,
           playerPrefs,
-          hasThemeFp: currentHasThemeFp,
+          audioKinds: currentAudioKinds,
           hasNextEpisode: preloadState.episodeIndex + 1 < (snapshot?.totalEpisodes || 0),
           hasNextSeason: Boolean(settings?.autoNextSeason && snapshot?.nextSeason?.url),
           preloadTargetStart: preloadState.preloadTargetStart,
@@ -863,6 +890,10 @@
       } else if (event === 'PRELOAD_READY') {
         preloadState.ready = true;
         publishTabStatus();
+      } else if (event === 'NOTE_AUDIO') {
+        noteAudio(preloadState.iframe, payload);
+      } else if (event === 'TIMESTAMPS_REFINED' && payload?.timestamps) {
+        preloadState.timestamps = payload.timestamps;
       }
       return;
     }
@@ -870,6 +901,8 @@
     // Active player iframe events
     switch (event) {
       case 'IFRAME_HELLO': {
+        // Sans les réglages, le lecteur ne sauterait rien
+        await settingsReady;
         activeFrameId = frameId;
         if (outgoingIframeEl && activeIframe !== outgoingIframeEl) {
           outgoingIframeEl = null;
@@ -894,7 +927,7 @@
                 timestamps: currentTimestamps,
                 descriptor: currentDescriptor,
                 playerPrefs,
-                hasThemeFp: currentHasThemeFp,
+                audioKinds: currentAudioKinds,
                 hasNextEpisode: Boolean(snapshot?.hasNextEpisode),
                 hasNextSeason: Boolean(settings?.autoNextSeason && snapshot?.nextSeason?.url),
                 hostIsFullscreen: isHostFullscreen()
@@ -911,7 +944,7 @@
           timestamps: currentTimestamps,
           descriptor: currentDescriptor,
           playerPrefs,
-          hasThemeFp: currentHasThemeFp,
+          audioKinds: currentAudioKinds,
           hasNextEpisode: Boolean(snapshot?.hasNextEpisode),
           hasNextSeason: Boolean(settings?.autoNextSeason && snapshot?.nextSeason?.url),
           hostIsFullscreen: isHostFullscreen()
@@ -1004,48 +1037,16 @@
         break;
       }
 
-      case 'SAVE_RECAP_FP': {
-        sendRuntime({ type: MSG.SAVE_RECAP_FP, payload });
+      case 'NOTE_AUDIO': {
+        noteAudio(activeIframe, payload);
         break;
       }
 
-      case 'MATCH_RECAP_FP': {
-        const res = await sendRuntime({ type: MSG.MATCH_RECAP_FP, payload });
-        sendToIframe(activeIframe, 'RECAP_FP_MATCH_RESULT', { match: res?.match || null });
-        break;
-      }
-
-      case 'MATCH_INTERMISSION_RECAP': {
-        const res = await sendRuntime({ type: MSG.MATCH_INTERMISSION_RECAP, payload });
-        sendToIframe(activeIframe, 'INTERMISSION_RECAP_MATCH_RESULT', {
-          index: payload?.index,
-          match: res?.match || null
-        });
-        break;
-      }
-
-      case 'SAVE_THEME_FP': {
-        if (payload?.kind) currentHasThemeFp = { ...currentHasThemeFp, [payload.kind]: true };
-        sendRuntime({ type: MSG.SAVE_THEME_FP, payload });
-        publishTabStatus();
-        break;
-      }
-
-      case 'MATCH_THEME_FP': {
-        const res = await sendRuntime({ type: MSG.MATCH_THEME_FP, payload });
-        sendToIframe(activeIframe, 'THEME_FP_MATCH_RESULT', {
-          kind: payload?.kind,
-          match: res?.match || null
-        });
-        break;
-      }
-
-      case 'VERIFY_CANDIDATES': {
-        const res = await sendRuntime({ type: MSG.VERIFY_CANDIDATES, payload });
-        sendToIframe(activeIframe, 'CANDIDATES_VERIFIED', {
-          kind: payload?.kind,
-          winner: res?.winner || null
-        });
+      case 'TIMESTAMPS_REFINED': {
+        if (payload?.timestamps) {
+          currentTimestamps = payload.timestamps;
+          publishTabStatus();
+        }
         break;
       }
 
@@ -1096,7 +1097,7 @@
   });
 
   // Top-level keyboard shortcuts (F = persistent fullscreen, U = undo skip)
-  document.addEventListener('keydown', (e) => {
+  listen(document, 'keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) return;
@@ -1112,12 +1113,7 @@
 
   // Bootstrap
   async function init() {
-    const [setResp, prefResp] = await Promise.all([
-      sendRuntime({ type: MSG.GET_SETTINGS }),
-      sendRuntime({ type: MSG.GET_PLAYER_PREFS })
-    ]);
-    settings = setResp?.settings || {};
-    playerPrefs = prefResp?.prefs || {};
+    await settingsReady;
 
     ensureHud();
 
@@ -1129,7 +1125,7 @@
     for (let attempt = 0; attempt < 12; attempt++) {
       const snap = await callMain('GET_SNAPSHOT');
       if (snap?.ready) {
-        if (settings.preservePlayer && playerPrefs?.preferredHost && snap.playerName !== playerPrefs.preferredHost) {
+        if (!window.asReleve && settings.preservePlayer && playerPrefs?.preferredHost && snap.playerName !== playerPrefs.preferredHost) {
           const res = await callMain('APPLY_PREFERRED_PLAYER', {
             preferredHostName: playerPrefs.preferredHost
           });
@@ -1152,8 +1148,9 @@
           if (fresh?.ready) await onEpisodeContextChanged(fresh);
         }
       };
-      epSel.addEventListener('change', checkSync);
-      document.getElementById('ctGrille')?.addEventListener('click', () => setTimeout(checkSync, 60));
+      listen(epSel, 'change', checkSync);
+      const grid = document.getElementById('ctGrille');
+      if (grid) listen(grid, 'click', () => setTimeout(checkSync, 60));
     }
   }
 
