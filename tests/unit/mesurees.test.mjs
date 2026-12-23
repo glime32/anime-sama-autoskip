@@ -49,6 +49,15 @@ test('saisons livrées : aucun résumé sauté d office tant que l original n a 
   }
 });
 
+test('6x25, 8x09 et 8x10 : ending sur une scène, proposé et jamais sauté d office', () => {
+  for (const [f, n] of [['49918.json', 25], ['60098.json', 9], ['60098.json', 10]]) {
+    const m = lire(f).episodes[n];
+    const ts = decide({ found: m.found, base: { ending: { ...m.found.ed, confidence: 0.97, source: 'consensus' }, intermissions: [], meta: {} }, duration: m.duration });
+    const p = globalThis.asPassages.buildPassages(ts, REGLAGES, { hasNext: true }).find((x) => x.kind === 'ending');
+    assert.equal(p.mode, 'button', `${f} ${n}`);
+  }
+});
+
 test('épisode ou anime pas mesuré, autre langue d une autre durée : rien', async () => {
   assert.equal(await measuredFor(36456, 99, 'vostfr'), null);
   assert.equal(await measuredFor(1, 1, 'vostfr'), null);

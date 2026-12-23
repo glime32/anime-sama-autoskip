@@ -778,6 +778,8 @@
     },
     HOST_FULLSCREEN_STATE(p) {
       toMain('SET_FS_CONFIG', { hostIsFullscreen: Boolean(p?.active) });
+      // Sorti sans rien toucher : ni lui ni nous, sauf Échap, que le navigateur garde pour lui
+      if (p?.active === false) log('plein_ecran_quitte_ici', { dernier_appui_ms: Number.isFinite(touched) ? Math.round(performance.now() - touched) : null });
       if (p?.fallbackNative) toMain('FALLBACK_NATIVE_FULLSCREEN', {});
     },
     ACTIVATE_PRELOADED(p) {

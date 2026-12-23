@@ -1,6 +1,6 @@
 // Mesure une saison entière du corpus et la range dans l'extension (src/data/<numéro MAL>.json) : pour elle, rien à écouter
 // sur son PC. Même analyse que la page cachée ; les bords des eyecatchs sont relus dans la vidéo, image par image.
-//   node tests/banc/mesurer.mjs données/ liens.json my-hero-academia/saison3/vostfr 36456 [--sans-ecrire]
+//   node tests/banc/mesurer.mjs données/ liens.json my-hero-academia/saison3/vostfr 36456 [--sans-ecrire] [--entiers=1,2]
 // Affiche, pour chaque épisode, l'écart entre la première image du carton et le départ du saut : avant (la fiche, comme
 // jusqu'à la 2.5.2) et après.
 import { spawnSync } from 'node:child_process';
@@ -14,7 +14,8 @@ import { selectAnimeSkipEpisode } from '../../src/timestamps/sources.js';
 import { coversEpisode } from '../../src/timestamps/themes.js';
 
 const { findCommon, FP_FPS } = globalThis.asFingerprint;
-const [donnees, liens, serie, malId, option] = process.argv.slice(2);
+const entiers = new Set((process.argv.find((x) => x.startsWith('--entiers=')) || '').slice(10).split(',').filter(Boolean).map(Number));
+const [donnees, liens, serie, malId, option] = process.argv.slice(2).filter((x) => !x.startsWith('--entiers='));
 const dossier = `${donnees}/${serie}`;
 const adresses = JSON.parse(fs.readFileSync(liens, 'utf8'))[serie].episodes;
 const musiques = JSON.parse(fs.readFileSync(`${dossier}/themes.json`, 'utf8')).map((t) => ({ ...t, words: new Uint32Array(Uint8Array.from(atob(t.mots), (c) => c.charCodeAt(0)).buffer) }));
@@ -131,7 +132,8 @@ async function parAir(sans) {
   const r = {};
   for (const n of calees) {
     const reperes = [debut, ...(milieu === null ? [] : [milieu]), fin].map(milieuDe);
-    const parts = reperes.slice(1).map((y, i) => ({ x: reperes[i], y, logo: masque.length >= 40 ? porteLogo(n, y) : i === reperes.length - 2 ? 1 : 0 }));
+    // Sans logo commun, une moitié n'est prise que jugée à l'œil : --entiers=1,2,3
+    const parts = reperes.slice(1).map((y, i) => ({ x: reperes[i], y, logo: masque.length >= 40 ? porteLogo(n, y) : i === reperes.length - 2 || entiers.has(n) ? 1 : 0 }));
     const bonnes = parts.filter((x) => x.logo >= 0.7);
     const u = bonnes.length && bord(n, bonnes[0].x);
     const v = bonnes.length && bord(n, bonnes.at(-1).y);

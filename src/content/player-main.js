@@ -332,7 +332,9 @@
             bad = url;
             continue;
           }
-          bytes += (await resp.arrayBuffer()).byteLength;
+          // Lu au fil de l'eau et jeté : seul le cache du navigateur doit le garder, pas la mémoire (10 à 20 Mo par morceau)
+          const reader = resp.body.getReader();
+          for (let part = await reader.read(); !part.done; part = await reader.read()) bytes += part.value.length;
           prefetchedUrls.add(url);
         } catch {
           http = 0;

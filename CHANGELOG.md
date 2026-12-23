@@ -1,5 +1,14 @@
 # Journal
 
+## 2.6.5 · Saisons 6 à 8 · 23/12/2026
+
+### Nouveau
+- Saisons 6, 7 et 8 de My Hero Academia livrées mesurées (saison 8 : épisodes 1 à 10). En saison 7, le carton est redessiné à chaque épisode : il est trouvé par son air, commun à toute la saison, et ses bords par les coupes de la vidéo.
+- 6x25, 8x09 et 8x10 : l'ending joue par-dessus une scène, il n'est pas sauté d'office.
+
+### Corrigé
+- L'arrivée d'un saut est lue au fil de l'eau : 10 à 45 Mo de moins gardés en mémoire à chaque fois.
+
 ## 2.6.4 · Prouvé et déjà vu · 23/12/2026
 
 ### Changé
