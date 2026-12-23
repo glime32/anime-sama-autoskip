@@ -72,6 +72,7 @@ export function ouvrirTheatre({ lire = version(null), obeit = () => true, duree 
       clearTimeout: (n) => minuteurs.delete(n),
       clearInterval: (n) => minuteurs.delete(n),
       MutationObserver: class { observe() {} disconnect() {} },
+      navigator: { onLine: true },
       location: { ancestorOrigins: ['https://anime-sama.tv'], href: 'https://lecteur.test/embed', origin: 'https://lecteur.test', hostname: 'lecteur.test', protocol: 'https:' },
       addEventListener: fen.addEventListener.bind(fen), postMessage: (m) => versMain(m), top: haut, name: nom, ...plus
     });
@@ -110,8 +111,16 @@ export function ouvrirTheatre({ lire = version(null), obeit = () => true, duree 
     }
   }
 
+  // Ce que player-main.js annonce : un refus du serveur, un lecteur qui renonce…
+  const dire = (event, payload) => {
+    const e = new Event('message');
+    Object.assign(e, { data: { channel: 'AS_PLAYER_MAIN', dir: 'from-main', event, payload } });
+    Object.defineProperty(e, 'source', { value: vm.runInContext('window', contexte) });
+    fen.dispatchEvent(e);
+  };
+
   return {
-    video, ordre, avancer, sauts, journal, evt, recu,
+    dire, dit: (event) => recu.filter((m) => m.event === event), video, ordre, avancer, sauts, journal, evt, recu,
     // Un vrai appui de lui dans le lecteur
     toucher(type = 'pointerdown', plus = {}) {
       doc.dispatchEvent(Object.defineProperties(new Event(type), { isTrusted: { value: true }, ...Object.fromEntries(Object.entries(plus).map(([k, v]) => [k, { value: v }])) }));

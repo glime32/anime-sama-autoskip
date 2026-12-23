@@ -46,7 +46,7 @@ export async function ouvrirHelium({ extension = null, limiteSec = 110, surErreu
   // timeout : même si ce script est tué, le navigateur d'essai s'arrête tout seul. Le programme lui-même, pas son
   // lanceur, qui ajoute les options de l'écran.
   const lance = spawn('timeout', [
-    '-k', '3', String(limiteSec + 15), 'nice', '-n', '19', '/opt/helium-browser-bin/helium',
+    '-k', '3', String(limiteSec + 15), 'nice', '-n', '19', process.env.HELIUM || '/opt/helium-browser-bin/helium',
     `--user-data-dir=${profil}`, `--remote-debugging-port=${port}`,
     ...(extension ? [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`] : []),
     '--headless=new', '--ozone-platform=headless', '--password-store=basic', '--mute-audio', '--no-first-run', ...(lectureLibre ? ['--autoplay-policy=no-user-gesture-required'] : []),

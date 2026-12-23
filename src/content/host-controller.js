@@ -20,6 +20,7 @@
     life.abort();
     contextInvalidated = true;
     destroyPreloader();
+    dropRescue();
     for (const el of [hudRoot, nextBannerEl, cornerFsBtn, statusChipEl, kindEl]) el?.remove();
   });
 
@@ -37,6 +38,7 @@
     NOTE_AUDIO: 'AS_NOTE_AUDIO',
     PREPARE: 'AS_PREPARE',
     HOLD: 'AS_HOLD',
+    PROBE: 'AS_PROBE',
     DECIDED: 'AS_DECIDED',
     SAVE_SEASON_OFFSET: 'AS_SAVE_SEASON_OFFSET',
     UPDATE_TAB_STATUS: 'AS_UPDATE_TAB_STATUS',
@@ -337,13 +339,13 @@
     });
   }
 
-  function showNextEpisodeBanner(titleText, subText = '') {
+  function showNextEpisodeBanner(titleText, subText = '', kickerText = 'ÉPISODE SUIVANT', ms = 3200) {
     ensureHud();
     if (!nextBannerEl) return;
     nextBannerEl.innerHTML = '';
     const kicker = document.createElement('div');
     kicker.className = 'as-next-kicker';
-    kicker.textContent = 'ÉPISODE SUIVANT';
+    kicker.textContent = kickerText;
 
     const title = document.createElement('div');
     title.className = 'as-next-title';
@@ -367,7 +369,7 @@
       setTimeout(() => {
         if (nextBannerEl) nextBannerEl.hidden = true;
       }, 260);
-    }, 3200);
+    }, ms);
   }
 
   function showUndoToast(label, undoInfo) {
@@ -428,6 +430,8 @@
   }
 
   // --- Persistent Host-Container Fullscreen ---
+  // Une sortie qu'il n'a pas demandée (une pub qui ouvre une page, une boîte du navigateur) : on y retourne, une fois
+  const screen = { wanted: false, since: 0, retried: false };
   async function toggleHostFullscreen(forceToggle = false, explicitEnter = null) {
     const container = getPlayerContainer();
     if (!container) return false;
@@ -439,9 +443,11 @@
         if (document.fullscreenElement) {
           await document.exitFullscreen().catch(() => {});
         }
+        Object.assign(screen, { wanted: true, since: Date.now(), retried: false });
         await container.requestFullscreen();
         return true;
       } else if (!wantEnter && currentlyFs) {
+        screen.wanted = false;
         await document.exitFullscreen();
         return true;
       }
@@ -456,6 +462,22 @@
     const container = getPlayerContainer();
     if (container) container.classList.toggle('as-is-fullscreen', active);
     sendToIframe(getActiveIframe(), 'HOST_FULLSCREEN_STATE', { active });
+    for (const pre of [preloadState, rescuePre]) if (pre) sendToIframe(pre.iframe, 'HOST_FULLSCREEN_STATE', { active });
+    const ms = Date.now() - screen.since;
+    if (active) say('plein_ecran', { reprise: screen.retried });
+    else {
+      // Échap sort sans prévenir la page. Mais on n'appuie pas sur Échap dans les 2,5 s, et Échap ne prend pas le focus.
+      const asked = !screen.wanted;
+      setTimeout(() => {
+        const away = document.hidden || !document.hasFocus();
+        const thrown = !asked && (ms < 2500 || away);
+        say('plein_ecran_quitte', { apres_ms: ms, demande: asked, focus_perdu: away, chasse: thrown, defile: Math.round(scrollY) }, thrown ? 'alerte' : 'noter');
+        if (thrown && !screen.retried && !document.fullscreenElement) {
+          screen.retried = true;
+          backToFullscreen();
+        }
+      }, 150);
+    }
     publishTabStatus();
   });
 
@@ -489,6 +511,7 @@
     if (preloadState?.iframe && preloadState.iframe.isConnected) {
       preloadState.iframe.remove();
     }
+    clearTimeout(preloadState?.timer);
     preloadState = null;
     updateStatusChip();
   }
@@ -518,6 +541,147 @@
     };
   }
 
+  // Un lecteur qui vient de lâcher est rechargé une fois ; ensuite on passe aux autres, une fois chacun. Jamais de boucle.
+  const worn = (tries) => [...new Set(tries)].filter((p) => tries.filter((x) => x === p).length >= (p === tries[0] ? 2 : 1));
+  let nextTries = { key: '', list: [] };
+
+  function addHiddenFrame(url, id = 'asPreloadFrame') {
+    const iframe = document.createElement('iframe');
+    iframe.id = id;
+    iframe.name = 'as-preload-frame';
+    iframe.className = 'as-preload-frame';
+    iframe.setAttribute('allow', 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture');
+    iframe.setAttribute('allowfullscreen', '');
+    iframe.src = url;
+    return iframe;
+  }
+  // La page du lecteur elle-même peut ne pas répondre : personne ne s'annonce
+  function watchHello(pre) {
+    pre.timer = setTimeout(() => { if (!pre.frameId) preparationFailed(pre, 'page_muette'); }, 10000);
+  }
+  // Ce que le serveur vidéo répond vraiment : un refus arrive dans la page sans son code. 403 : lien périmé, un neuf
+  // suffit. 502 ou silence : il est en panne, un lien neuf n'y ferait rien, on passe à un autre lecteur.
+  async function serverSays(url) {
+    if (!url) return { http: null, down: false };
+    const answer = await Promise.race([sendRuntime({ type: MSG.PROBE, url }), new Promise((r) => setTimeout(r, 1500))]);
+    const http = answer?.http ?? 0;
+    return { http, down: http === 0 || http >= 500 };
+  }
+  async function preparationFailed(pre, reason, url) {
+    if ((pre.rescue ? rescuePre : preloadState) !== pre) return;
+    clearTimeout(pre.timer);
+    if (pre.failed) return;
+    pre.failed = true;
+    const { http, down } = await serverSays(url);
+    if ((pre.rescue ? rescuePre : preloadState) !== pre) return;
+    const tries = pre.rescue ? rescue.tries : nextTries.list;
+    if (down && !tries.length) tries.push(pre.playerIndex);
+    tries.push(pre.playerIndex);
+    say('lecteur_muet', { http, quoi: pre.rescue ? 'secours' : 'suite', raison: reason, chez: pre.playerName, essai: tries.length }, 'alerte');
+    if (pre.rescue) {
+      dropRescue();
+      tryRescue();
+    } else {
+      destroyPreloader();
+      startPreloadingNextEpisode();
+    }
+  }
+
+  // --- secours : le lecteur en cours a lâché, ou son serveur commence à refuser. Un autre est préparé caché, à la même
+  // seconde. Il prend sa place dès que l'ancien s'arrête : plein écran, son et position restent.
+  // quiet : l'ancien joue encore sur sa réserve ; le remplaçant attend, rien ne se voit.
+  let rescue = { key: '', tries: [], busy: false, quiet: false, done: 0, at: 0, paused: false };
+  let rescuePre = null;
+  const episodeKey = () => `${snapshot?.pathname}:${snapshot?.episodeIndex}`;
+  function dropRescue() {
+    clearTimeout(rescuePre?.timer);
+    rescuePre?.iframe.remove();
+    rescuePre = null;
+    rescue.busy = false;
+  }
+  async function startRescue({ at = 0, paused = false, reason, url, quiet = false } = {}) {
+    if (!settings?.enabled || !snapshot?.ready) return undefined;
+    if (rescue.key !== episodeKey() || (rescue.done && Date.now() - rescue.done > 300000)) {
+      dropRescue();
+      rescue = { key: episodeKey(), tries: [], busy: false, quiet, done: 0 };
+    }
+    if (quiet && (rescue.busy || rescuePre)) return undefined;
+    Object.assign(rescue, { at, paused, quiet });
+    say('secours', { raison: reason, a: Math.round(at), discret: quiet, pret: Boolean(rescuePre?.ready), essai: rescue.tries.length + 1, plein_ecran: isHostFullscreen() }, 'alerte');
+    if (rescuePre?.ready) return endRescue(rescuePre);
+    if (rescue.busy) return rescueBanner();
+    rescue.busy = true;
+    const mine = rescue;
+    if (navigator.onLine) {
+      const { http, down } = await serverSays(url);
+      if (rescue !== mine || !mine.busy) return undefined;
+      say('serveur', { http, en_panne: down });
+      if (down && !mine.tries.length) mine.tries.push(snapshot.playerIndex);
+      mine.tries.push(snapshot.playerIndex);
+      return tryRescue();
+    }
+    mine.tries.push(snapshot.playerIndex);
+    if (!quiet) showNextEpisodeBanner('Plus de connexion', 'Ça repart dès qu’elle revient', 'LECTURE COUPÉE', 8000);
+    const { key } = rescue;
+    return listen(window, 'online', () => { if (rescue.busy && rescue.key === key && !rescuePre) tryRescue(); }, { once: true });
+  }
+  function rescueBanner() {
+    if (!rescue.quiet) showNextEpisodeBanner(`Reprise à ${formatTime(rescue.at)}`, rescue.tries.length < 2 ? 'Le lecteur est relancé' : 'Un autre lecteur prend la suite', 'LECTEUR EN PANNE', 9000);
+  }
+  function fresh(url) {
+    const u = new URL(url);
+    u.searchParams.set('neuf', Date.now().toString(36));
+    return u.href;
+  }
+  async function tryRescue() {
+    const { key, at, tries } = rescue;
+    rescue.busy = true;
+    const from = snapshot;
+    rescueBanner();
+    const resolved = await callMain('RESOLVE_EPISODE', {
+      episodeIndex: from.episodeIndex, preferredHostName: tries.length < 2 ? from.playerName : playerPrefs?.preferredHost,
+      fallbackPlayerIndex: from.playerIndex, avoid: worn(tries)
+    }, 15000);
+    if (!rescue.busy || rescue.key !== key) return;
+    const container = getPlayerContainer();
+    if (!resolved?.ok || !resolved.url || !container) {
+      rescue.busy = false;
+      say('secours_epuise', { essais: tries.length, discret: rescue.quiet }, 'erreur');
+      if (!rescue.quiet) noPlayerLeft();
+      return;
+    }
+    // Une adresse un peu différente, sinon le navigateur ressort la page gardée, avec son lien mort
+    const url = resolved.playerIndex === tries[0] ? fresh(resolved.url) : resolved.url;
+    const pre = {
+      rescue: true, episodeIndex: from.episodeIndex, playerIndex: resolved.playerIndex, playerName: resolved.playerName,
+      episodeLabel: from.episodeLabel, url, iframe: addHiddenFrame(url, 'asRescueFrame'), frameId: null, ready: false,
+      timestamps: currentTimestamps, partial: !currentTimestamps, descriptor: currentDescriptor, season: null,
+      preloadTargetStart: at > 1 ? at : landing(currentTimestamps).preloadTargetStart, preloadPostOpTarget: 0
+    };
+    rescuePre = pre;
+    container.appendChild(pre.iframe);
+    watchHello(pre);
+  }
+  // Plus aucun lecteur pour cet épisode. S'il en était au générique de fin et que le suivant est prêt, on y va.
+  function noPlayerLeft() {
+    const ending = currentTimestamps?.ending;
+    if (ending && rescue.at >= ending.start - 5 && preloadState?.ready) {
+      say('passage_a_la_suite', { raison: 'aucun_lecteur', a: rescue.at, prete: true, plein_ecran: isHostFullscreen() });
+      advanceToNextEpisode();
+    } else showNextEpisodeBanner('Aucun lecteur ne répond', 'Vérifie le Wi-Fi, puis recharge la page', 'LECTEUR EN PANNE', 15000);
+  }
+  function rescueReady(pre) {
+    rescue.busy = false;
+    if (rescue.quiet) say('secours_pret', { chez: pre.playerName, a: Math.round(pre.preloadTargetStart) });
+    else endRescue(pre);
+  }
+  function endRescue(pre) {
+    if (rescue.at > 1) pre.preloadTargetStart = rescue.at;
+    say('secours_reussi', { chez: pre.playerName, a: Math.round(pre.preloadTargetStart), essais: rescue.tries.length, plein_ecran: isHostFullscreen() });
+    swapTo(pre, { paused: rescue.paused, kicker: 'LECTEUR RELANCÉ', title: `Reprise à ${formatTime(pre.preloadTargetStart)}`, note: pre.playerName ? `Sur ${pre.playerName}` : '' });
+    Object.assign(rescue, { busy: false, quiet: false, done: Date.now() });
+  }
+
   async function startPreloadingNextEpisode() {
     if (!settings?.enabled || !settings?.preloadNextEpisode || !snapshot?.ready) return;
     // Dernier épisode : la suite est le premier de la saison d'après
@@ -528,11 +692,13 @@
     if (preloadState && preloadState.episodeIndex === nextIdx) return;
 
     destroyPreloader();
+    if (nextTries.key !== episodeKey()) nextTries = { key: episodeKey(), list: [] };
+    const tries = nextTries.list;
 
     // 1. Resolve next episode embed URL + fetch its timestamps in parallel!
     const prefHost = settings.preservePlayer ? (playerPrefs?.preferredHost || from.playerName) : null;
     const resolving = callMain('RESOLVE_EPISODE', {
-      episodeIndex: nextIdx, nextSeason, preferredHostName: prefHost, fallbackPlayerIndex: from.playerIndex
+      episodeIndex: nextIdx, nextSeason, preferredHostName: prefHost, fallbackPlayerIndex: from.playerIndex, avoid: worn(tries)
     }, nextSeason ? 15000 : 4000);
     const season = nextSeason ? (await resolving)?.season : null;
     if (nextSeason && !season) return;
@@ -545,7 +711,10 @@
     };
     const [resolved, tsResp] = await Promise.all([resolving, sendRuntime({ type: MSG.FETCH_TIMESTAMPS, payload: request })]);
 
-    if (!resolved?.ok || !resolved.url) return;
+    if (!resolved?.ok || !resolved.url) {
+      if (tries.length) say('suite_sans_lecteur', { essais: tries.length }, 'erreur');
+      return;
+    }
     // Ensure user didn't already change episode while resolving
     if (!snapshot || snapshot.episodeIndex !== from.episodeIndex || snapshot.pathname !== from.pathname) return;
 
@@ -555,14 +724,9 @@
     const container = getPlayerContainer();
     if (!container) return;
 
-    const iframe = document.createElement('iframe');
-    iframe.id = 'asPreloadFrame';
-    iframe.name = 'as-preload-frame';
-    iframe.className = 'as-preload-frame';
-    iframe.setAttribute('allow', 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture');
-    iframe.setAttribute('allowfullscreen', '');
-    iframe.src = resolved.url;
-
+    if (preloadState) return;
+    if (tries.includes(resolved.playerIndex)) resolved.url = fresh(resolved.url);
+    const iframe = addHiddenFrame(resolved.url);
     preloadState = {
       episodeIndex: nextIdx,
       playerIndex: resolved.playerIndex,
@@ -581,7 +745,8 @@
     };
 
     container.appendChild(iframe);
-    say('precharge_la_suite', { suite: nextDescriptor?.episode, saison_suivante: Boolean(season), depart: preloadState.preloadTargetStart, au_chaud: preloadState.preloadPostOpTarget, mesuree: Boolean(nextTimestamps?.meta?.analysed) });
+    watchHello(preloadState);
+    say('precharge_la_suite', { chez: resolved.playerName, essai: tries.length + 1, suite: nextDescriptor?.episode, saison_suivante: Boolean(season), depart: preloadState.preloadTargetStart, au_chaud: preloadState.preloadPostOpTarget, mesuree: Boolean(nextTimestamps?.meta?.analysed) });
     publishTabStatus();
   }
 
@@ -590,6 +755,91 @@
     if (!active) return;
     if (outgoingIframeEl && active === outgoingIframeEl) return;
     sendToIframe(active, command, payload);
+  }
+
+  // Échange les cadres sur place : le nouveau joue tout de suite, le plein écran reste
+  async function swapTo(pre, { paused = false, kicker, title, note } = {}) {
+    clearTimeout(pre.timer);
+    if (pre.rescue) rescuePre = null;
+    else {
+      preloadState = null;
+      dropRescue();
+    }
+
+    const oldIframe = getActiveIframe();
+    const newIframe = pre.iframe;
+    const nextEpLabel = pre.episodeLabel || `Episode ${pre.episodeIndex + 1}`;
+    const descTitle = pre.descriptor?.title || currentDescriptor?.title || snapshot.title || '';
+    const seasonPrefix = pre.descriptor?.season ? `S${pre.descriptor.season} · ` : '';
+
+    currentDescriptor = pre.descriptor || currentDescriptor;
+    currentTimestamps = pre.timestamps || null;
+    activeFrameId = pre.frameId;
+    outgoingIframeEl = null;
+    pendingAutoTransition = false;
+    suppressStateChangeUntil = Date.now() + 1800;
+
+    // Update snapshot BEFORE SYNC_UI_AFTER_SWAP so updateNavBoundaries's STATE_CHANGED never wipes timestamps!
+    const totalEpisodes = pre.season?.total ?? (snapshot.totalEpisodes || 0);
+    snapshot = {
+      ...snapshot,
+      ...(pre.season ? { pathname: pre.season.pathname, nextSeason: null } : {}),
+      totalEpisodes,
+      episodeIndex: pre.episodeIndex,
+      playerIndex: pre.playerIndex,
+      episodeLabel: nextEpLabel,
+      nextEpisodeLabel: null,
+      hasNextEpisode: pre.episodeIndex + 1 < totalEpisodes,
+      iframeSrc: pre.url || snapshot.iframeSrc
+    };
+
+    // 1. Start playback FIRST (synchronously, zero await before unmute+play!)
+    sendToIframe(newIframe, 'ACTIVATE_PRELOADED', {
+      episodeIndex: pre.episodeIndex,
+      preloadTargetStart: pre.preloadTargetStart,
+      autoTransitioned: true,
+      paused,
+      settings,
+      timestamps: currentTimestamps,
+      descriptor: currentDescriptor,
+      playerPrefs,
+      audioKinds: currentAudioKinds,
+      hasNextEpisode: snapshot.hasNextEpisode,
+      hasNextSeason: Boolean(settings?.autoNextSeason && snapshot?.nextSeason?.url),
+      hostIsFullscreen: isHostFullscreen()
+    });
+
+    // 2. Swap visibility in-place WITHOUT moving newIframe in DOM (zero reload, keeps fullscreen!)
+    if (oldIframe && oldIframe !== newIframe && oldIframe.parentNode) {
+      oldIframe.remove();
+    }
+    newIframe.classList.remove('as-preload-frame');
+    newIframe.id = 'playerDF';
+    newIframe.name = '';
+    newIframe.style.cssText = 'display:block;width:100%;aspect-ratio:16/9;min-height:200px;border:0';
+    giveKeyboard(newIframe);
+
+    // 3. Clear, unmistakable episode transition banner (works in normal & fullscreen!)
+    const skipNote = pre.ready && pre.preloadTargetStart > 5
+      ? `Début direct à ${formatTime(pre.preloadTargetStart)} (générique / résumé passé)`
+      : 'Lancement…';
+    if (kicker) showNextEpisodeBanner(title, note, kicker);
+    else showNextEpisodeBanner(`${descTitle ? descTitle + ' — ' : ''}${seasonPrefix}${nextEpLabel}`, skipNote);
+
+    // 4. Sync Anime-Sama selects, localStorage, grid & history asynchronously right after playback started
+    const syncRes = await callMain('SYNC_UI_AFTER_SWAP', {
+      episodeIndex: pre.episodeIndex,
+      playerIndex: pre.playerIndex,
+      nextSeason: Boolean(pre.season)
+    });
+    if (syncRes?.snapshot?.ready) {
+      snapshot = syncRes.snapshot;
+    }
+    publishTabStatus();
+    // If preloader had missed timestamps transiently, fetch them immediately now!
+    if (!currentTimestamps || pre.partial) {
+      loadTimestampsForCurrent(null);
+    }
   }
 
   async function advanceToNextEpisode() {
@@ -604,80 +854,9 @@
         : snapshot.hasNextEpisode && preloadState?.episodeIndex === snapshot.episodeIndex + 1;
       if (wanted && preloadState.iframe?.isConnected) {
         const pre = preloadState;
-        preloadState = null;
-
-        const oldIframe = getActiveIframe();
-        const newIframe = pre.iframe;
-        const nextEpLabel = pre.episodeLabel || `Episode ${pre.episodeIndex + 1}`;
-        const descTitle = pre.descriptor?.title || currentDescriptor?.title || snapshot.title || '';
-        const seasonPrefix = pre.descriptor?.season ? `S${pre.descriptor.season} · ` : '';
-
-        currentDescriptor = pre.descriptor || currentDescriptor;
-        currentTimestamps = pre.timestamps || null;
-        activeFrameId = pre.frameId;
-        outgoingIframeEl = null;
-        pendingAutoTransition = false;
-        suppressStateChangeUntil = Date.now() + 1800;
-
-        // Update snapshot BEFORE SYNC_UI_AFTER_SWAP so updateNavBoundaries's STATE_CHANGED never wipes timestamps!
-        const totalEpisodes = pre.season?.total ?? (snapshot.totalEpisodes || 0);
-        snapshot = {
-          ...snapshot,
-          ...(pre.season ? { pathname: pre.season.pathname, nextSeason: null } : {}),
-          totalEpisodes,
-          episodeIndex: pre.episodeIndex,
-          playerIndex: pre.playerIndex,
-          episodeLabel: nextEpLabel,
-          nextEpisodeLabel: null,
-          hasNextEpisode: pre.episodeIndex + 1 < totalEpisodes,
-          iframeSrc: pre.url || snapshot.iframeSrc
-        };
-
-        // 1. Start playback FIRST (synchronously, zero await before unmute+play!)
-        sendToIframe(newIframe, 'ACTIVATE_PRELOADED', {
-          episodeIndex: pre.episodeIndex,
-          preloadTargetStart: pre.preloadTargetStart,
-          autoTransitioned: true,
-          settings,
-          timestamps: currentTimestamps,
-          descriptor: currentDescriptor,
-          playerPrefs,
-          audioKinds: currentAudioKinds,
-          hasNextEpisode: snapshot.hasNextEpisode,
-          hasNextSeason: Boolean(settings?.autoNextSeason && snapshot?.nextSeason?.url),
-          hostIsFullscreen: isHostFullscreen()
-        });
-
-        // 2. Swap visibility in-place WITHOUT moving newIframe in DOM (zero reload, keeps fullscreen!)
-        if (oldIframe && oldIframe !== newIframe && oldIframe.parentNode) {
-          oldIframe.remove();
-        }
-        newIframe.classList.remove('as-preload-frame');
-        newIframe.id = 'playerDF';
-        newIframe.name = '';
-        newIframe.style.cssText = 'display:block;width:100%;aspect-ratio:16/9;min-height:200px;border:0';
-        giveKeyboard(newIframe);
-
-        // 3. Clear, unmistakable episode transition banner (works in normal & fullscreen!)
-        const skipNote = pre.ready && pre.preloadTargetStart > 5
-          ? `Début direct à ${formatTime(pre.preloadTargetStart)} (générique / résumé passé)`
-          : 'Lancement…';
-        showNextEpisodeBanner(`${descTitle ? descTitle + ' — ' : ''}${seasonPrefix}${nextEpLabel}`, skipNote);
-
-        // 4. Sync Anime-Sama selects, localStorage, grid & history asynchronously right after playback started
-        const syncRes = await callMain('SYNC_UI_AFTER_SWAP', {
-          episodeIndex: pre.episodeIndex,
-          playerIndex: pre.playerIndex,
-          nextSeason: Boolean(pre.season)
-        });
-        if (syncRes?.snapshot?.ready) {
-          snapshot = syncRes.snapshot;
-        }
-        publishTabStatus();
-        // If preloader had missed timestamps transiently, fetch them immediately now!
-        if (!currentTimestamps || pre.partial) {
-          loadTimestampsForCurrent(null);
-        }
+        // Ce qu'on sait déjà des lecteurs muets de cet épisode sert au secours
+        if (nextTries.list.length) rescue = { key: `${pre.request.pathname}:${pre.episodeIndex}`, tries: [...nextTries.list], busy: false, done: 0 };
+        await swapTo(pre);
         return;
       }
 
@@ -948,6 +1127,7 @@
     }
 
     destroyPreloader();
+    dropRescue();
     hideSkipPrompt();
     await loadTimestampsForCurrent(null);
 
@@ -1021,22 +1201,27 @@
 
     const activeIframe = getActiveIframe();
     const isFromActive = Boolean(activeIframe && ev.source === activeIframe.contentWindow);
-    const isFromPreload = Boolean(preloadState?.iframe && ev.source === preloadState.iframe.contentWindow);
+    const hidden = [preloadState, rescuePre].find((p) => p && ev.source === p.iframe.contentWindow);
+    const isFromPreload = Boolean(hidden);
 
     if (!isFromActive && !isFromPreload) return;
 
     // Handle preloader iframe handshake & ready events
     if (isFromPreload) {
       if (event === 'IFRAME_HELLO') {
-        preloadState.frameId = frameId;
-        sendToIframe(preloadState.iframe, 'INIT_CONFIG', preloadConfig(preloadState));
+        hidden.frameId = frameId;
+        sendToIframe(hidden.iframe, 'INIT_CONFIG', preloadConfig(hidden));
       } else if (event === 'PRELOAD_READY') {
-        preloadState.ready = true;
-        publishTabStatus();
+        const already = hidden.ready;
+        hidden.ready = true;
+        if (!hidden.rescue) publishTabStatus();
+        else if (!already) rescueReady(hidden);
+      } else if (event === 'PRELOAD_FAILED') {
+        preparationFailed(hidden, payload?.reason, payload?.url);
       } else if (event === 'NOTE_AUDIO') {
-        noteAudio(preloadState.iframe, payload);
+        noteAudio(hidden.iframe, payload);
       } else if (event === 'TIMESTAMPS_REFINED' && payload?.timestamps) {
-        preloadState.timestamps = payload.timestamps;
+        hidden.timestamps = payload.timestamps;
       }
       return;
     }
@@ -1141,6 +1326,33 @@
 
       case 'BUFFER': {
         if (settings?.preListen !== false) sendRuntime({ type: MSG.HOLD, on: Boolean(payload?.low) });
+        break;
+      }
+
+      case 'PLAYER_BROKEN': {
+        startRescue(payload);
+        break;
+      }
+
+      case 'PLAYER_SICK': {
+        startRescue({ ...payload, quiet: true });
+        break;
+      }
+
+      case 'QUIET': {
+        showNextEpisodeBanner('Son coupé par le navigateur', 'Un clic sur la vidéo le remet', 'LECTURE', 6000);
+        break;
+      }
+
+      case 'PLAYER_AT': {
+        if (payload?.at > rescue.at) rescue.at = payload.at;
+        break;
+      }
+
+      case 'PLAYER_ALIVE': {
+        // Reparti seul : le remplaçant reste prêt, au cas où
+        if (rescue.busy && !rescue.quiet) say('secours_inutile', { essais: rescue.tries.length });
+        rescue.quiet = true;
         break;
       }
 
@@ -1260,7 +1472,7 @@
     const k = e.key.toLowerCase();
     if (k === 'f' && settings?.preserveFullscreen) {
       e.preventDefault();
-      toggleHostFullscreen(true);
+      if (!e.repeat) toggleHostFullscreen(true);
     } else if (k === 'u' && lastUndo) {
       e.preventDefault();
       performUndo();

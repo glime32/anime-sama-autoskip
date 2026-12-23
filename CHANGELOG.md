@@ -1,5 +1,17 @@
 # Journal
 
+## 2.6.3 · Secours · 23/12/2026
+
+### Nouveau
+- « Video playback error » : le lecteur abandonne dès que son serveur ne répond plus, et ne réessaie jamais (3x18 chez Vidmoly : code 502, même avec un lien neuf). Un autre lecteur est maintenant préparé caché, à la même seconde, et prend sa place : plein écran, son et position restent. Lien périmé (403) : le même lecteur, avec un lien neuf. Serveur en panne : le lecteur suivant qui marche. Chaque lecteur est essayé une fois, jamais en boucle.
+- Dès le premier refus du serveur, le remplaçant se prépare pendant que la réserve joue encore.
+- L'épisode suivant est vérifié avant d'être annoncé prêt : 0 s de réserve au bout de 25 s ne passe plus pour prêt.
+- Un saut ne va plus vers un endroit que le serveur refuse. Si aucun lecteur n'a la suite et qu'on en est au générique de fin, l'épisode suivant prend le relais.
+- Le journal note chaque panne : code du serveur, âge du lien, seconde.
+
+### Corrigé
+- Plein écran : le lecteur ne savait pas que la page y était, et son bouton pouvait s'inverser. La touche F gardée enfoncée n'entre plus pour ressortir. Une sortie que personne n'a demandée est annulée, une fois.
+
 ## 2.6.2 · Résumés jamais d'office · 23/12/2026
 
 ### Corrigé

@@ -60,7 +60,8 @@
     return { host: hostname, name, dead };
   }
 
-  function pickBestPlayerForEpisode(epIdx, preferredHostName, fallbackPlayerIdx) {
+  // avoid : les lecteurs qui viennent de lâcher sur cet épisode ; -1 s'il n'en reste aucun autre
+  function pickBestPlayerForEpisode(epIdx, preferredHostName, fallbackPlayerIdx, avoid = []) {
     const { playerSelect } = getSelects();
     if (!playerSelect) return 0;
     const count = playerSelect.options.length;
@@ -70,7 +71,7 @@
       const target = preferredHostName.toLowerCase();
       for (let k = 0; k < count; k++) {
         const raw = getRawLink(k, epIdx);
-        if (!raw) continue;
+        if (!raw || avoid.includes(k)) continue;
         const info = getHostInfoForLink(raw);
         if (!info.dead && info.name && info.name.toLowerCase() === target) {
           return k;
@@ -79,7 +80,7 @@
     }
 
     // 2. Try fallback player index if working
-    if (fallbackPlayerIdx >= 0 && fallbackPlayerIdx < count) {
+    if (fallbackPlayerIdx >= 0 && fallbackPlayerIdx < count && !avoid.includes(fallbackPlayerIdx)) {
       const raw = getRawLink(fallbackPlayerIdx, epIdx);
       const info = getHostInfoForLink(raw);
       if (raw && !info.dead) return fallbackPlayerIdx;
@@ -89,10 +90,10 @@
     for (let k = 0; k < count; k++) {
       const raw = getRawLink(k, epIdx);
       const info = getHostInfoForLink(raw);
-      if (raw && !info.dead) return k;
+      if (raw && !info.dead && !avoid.includes(k)) return k;
     }
 
-    return Math.max(0, fallbackPlayerIdx);
+    return avoid.length ? -1 : Math.max(0, fallbackPlayerIdx);
   }
 
   // token : celui d'une autre page que celle-ci
@@ -174,9 +175,9 @@
   }
 
   // Un épisode de cette saison-là, chez son lecteur préféré s'il y est
-  async function resolveInSeason(season, epIdx, preferredHostName) {
+  async function resolveInSeason(season, epIdx, preferredHostName, avoid = []) {
     window.epsMeta = Object.assign(window.epsMeta || {}, season.meta);
-    const able = season.lists.map((l, k) => ({ k, raw: l[epIdx], ...getHostInfoForLink(l[epIdx]) })).filter((x) => x.raw && !x.dead);
+    const able = season.lists.map((l, k) => ({ k, raw: l[epIdx], ...getHostInfoForLink(l[epIdx]) })).filter((x) => x.raw && !x.dead && !avoid.includes(x.k));
     const pick = able.find((x) => x.name?.toLowerCase() === preferredHostName?.toLowerCase()) || able[0];
     const url = pick && (await resolveRawLink(pick.raw, season.token));
     return url ? { url, playerIndex: pick.k, playerName: pick.name, playerHost: pick.host } : null;
@@ -387,17 +388,18 @@
           const epIdx = payload?.episodeIndex;
           const prefHost = payload?.preferredHostName || null;
           const fallbackIdx = payload?.fallbackPlayerIndex ?? 0;
+          const avoid = payload?.avoid || [];
           if (payload?.nextSeason) {
             const season = await readNextSeason();
-            const found = season && (await resolveInSeason(season, epIdx, prefHost));
+            const found = season && (await resolveInSeason(season, epIdx, prefHost, avoid));
             reply(reqId, {
               ok: Boolean(found), ...found, episodeIndex: epIdx, episodeLabel: `Episode ${epIdx + 1}`,
               season: season && { pathname: season.pathname, total: season.total, plain: season.plain }
             });
             break;
           }
-          const playerIdx = pickBestPlayerForEpisode(epIdx, prefHost, fallbackIdx);
-          const raw = getRawLink(playerIdx, epIdx);
+          const playerIdx = pickBestPlayerForEpisode(epIdx, prefHost, fallbackIdx, avoid);
+          const raw = playerIdx < 0 ? null : getRawLink(playerIdx, epIdx);
           const info = getHostInfoForLink(raw);
           const url = await resolveRawLink(raw);
           const { epSelect } = getSelects();

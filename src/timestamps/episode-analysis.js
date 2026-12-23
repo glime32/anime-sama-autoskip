@@ -23,7 +23,7 @@ const median = (list) => {
 const THEME = { min: 45, max: 200, ber: 0.27 };
 // Recherche rapide des longs passages : un décalage d'une trame monte l'erreur, d'où la marge de la première passe
 const LONG = { minSec: 20, windowSec: 10, stride: 8, maxBer: THEME.ber, slack: 0.07 };
-const EYECATCH = { min: 3, max: 21, zone: [0.28, 0.75] };
+export const EYECATCH = { min: 3, max: 21, zone: [0.28, 0.75] };
 // Un carton copié d'un épisode à l'autre donne 0,99 et plus ; deux plans du même décor, rarement
 const SAME_CARD = 0.985;
 // Écart du son sur la meilleure seconde et demie : 0,07 à 0,24 sur 60 vrais cartons, 0,34 et plus sur les scènes réutilisées

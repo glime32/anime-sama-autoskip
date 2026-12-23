@@ -128,6 +128,22 @@
     return idx;
   }
 
+  // --- refus du serveur : 502 quand il est en panne (3x18, 23/12), 403 sur les morceaux quand le lien est périmé (12 h chez
+  // Vidmoly, 4 h chez Uqload ; la playlist, elle, répond encore). La date est dans l'adresse : s = début, e = durée.
+  function linkDates(url) {
+    try {
+      const q = new URL(url).searchParams;
+      const [since, lasts] = [Number(q.get('s')), Number(q.get('e'))];
+      return since > 1e9 ? { depuis: since * 1000, fin: lasts > 0 ? (since + lasts) * 1000 : null } : {};
+    } catch { return {}; }
+  }
+  const linkAge = (url) => { const { depuis } = linkDates(url); return depuis ? Math.round((Date.now() - depuis) / 60000) : null; };
+  const isVideoUrl = (url) => segmentIndex(url) >= 0 || (/\.m3u8(\?|$)/i.test(url) && !/iframes/i.test(url));
+  const asked = (url) => { if (/\.m3u8(\?|$)/i.test(url) && !/iframes/i.test(url)) emitToController('ASKED', { url }); };
+  function refused(url, http) {
+    if (url && isVideoUrl(url)) emitToController('REFUSED', { http, url });
+  }
+
   // --- Passive HLS .m3u8 playlist observation (read-only, never alters responses!) ---
   function parseMediaPlaylist(text, playlistUrl) {
     if (!text || !text.includes('#EXTINF:')) return;
@@ -165,6 +181,7 @@
     if (Math.abs(length - playlistLength) > 5) ptsBase = null;
     playlistLength = length;
     hlsSegments = segs;
+    emitToController('LINK', linkDates(segs[0].url));
     distinctPaths = new Set(segs.map((s) => s.path)).size === segs.length;
     heardSegments.clear();
     realStarts.clear();
@@ -303,20 +320,29 @@
     const started = performance.now();
     let bytes = 0;
     let got = 0;
+    let http = 200;
+    let bad = null;
+    const began = heardSegments.size + prefetchedUrls.size + realStarts.size > 0;
     for (const url of urls) {
       if (!prefetchedUrls.has(url)) {
         try {
           const resp = await origFetch(url, { cache: 'default', priority: 'low' });
-          if (!resp.ok) continue;
+          http = resp.status;
+          if (!resp.ok) {
+            bad = url;
+            continue;
+          }
           bytes += (await resp.arrayBuffer()).byteLength;
           prefetchedUrls.add(url);
         } catch {
+          http = 0;
+          bad = url;
           continue;
         }
       }
       got++;
     }
-    emitToController('PREFETCH_RESULT', { vers: targetSec, segments: `${got}/${urls.length}`, Mo: bytes / 1e6, ms: Math.round(performance.now() - started) });
+    emitToController('PREFETCH_RESULT', { vers: targetSec, segments: `${got}/${urls.length}`, Mo: bytes / 1e6, ms: Math.round(performance.now() - started), http, lien_min: linkAge(urls[0]), sur: began || http >= 400, url: bad });
   }
 
   const heardSegments = new Set();
@@ -479,7 +505,9 @@
   if (origFetch) {
     window.fetch = function (input, init) {
       const url = typeof input === 'string' ? input : input?.url || '';
+      asked(url);
       const promise = origFetch(input, init);
+      promise.then((resp) => { if (resp.status >= 400) refused(url, resp.status); }, (e) => { if (e?.name !== 'AbortError') refused(url, 0); });
       if (segmentIndex(url) >= 0) {
         promise
           .then((resp) => resp.ok && resp.clone().arrayBuffer().then((buf) => hearSegment(url, buf)))
@@ -504,6 +532,7 @@
     } catch {
       this.__asUrl = '';
     }
+    if (this.__asUrl) asked(this.__asUrl);
     if (!this.__asHeard) {
       this.__asHeard = true;
       // Posé avant l'écouteur de hls.js, qui vide ensuite le tampon en le passant à son worker
@@ -512,6 +541,8 @@
         if (this.responseType !== 'arraybuffer' || !this.response) return;
         try { hearSegment(this.__asUrl, this.response); } catch {}
       });
+      this.addEventListener('load', () => { if (this.status >= 400) refused(this.__asUrl, this.status); });
+      for (const type of ['error', 'timeout']) this.addEventListener(type, () => refused(this.__asUrl, 0));
     }
     return origXhrOpen.call(this, method, url, ...rest);
   };
@@ -537,9 +568,33 @@
     return origXhrSend.call(this, body);
   };
 
-  // --- Fullscreen interception for persistent host-container fullscreen ---
+  // --- plein écran : la page du site le tient, pour qu'il survive au changement de lecteur. Celui-ci doit croire qu'il y
+  // est : sans ça, son bouton garde un état faux, et le clic suivant ne fait rien ou fait sortir (23/12, n° 32).
   let pendingFsTarget = null;
   let pendingFsArgs = null;
+  const doc = Document.prototype;
+  const realElement = Object.getOwnPropertyDescriptor(doc, 'fullscreenElement')?.get;
+  const origExitFs = doc.exitFullscreen;
+  const fsTarget = () => (pendingFsTarget?.isConnected ? pendingFsTarget : document.querySelector('.jwplayer, .video-js, .plyr') || document.querySelector('video')?.parentElement || document.documentElement);
+
+  function setHostFullscreen(active) {
+    if (active === hostIsFullscreen) return;
+    hostIsFullscreen = active;
+    if (!preserveFullscreenEnabled || realElement?.call(document)) return;
+    for (const type of ['fullscreenchange', 'webkitfullscreenchange']) fsTarget().dispatchEvent(new Event(type, { bubbles: true }));
+  }
+
+  if (realElement) {
+    const seen = function () { return realElement.call(this) || (this === document && preserveFullscreenEnabled && hostIsFullscreen ? fsTarget() : null); };
+    for (const name of ['fullscreenElement', 'webkitFullscreenElement', 'webkitCurrentFullScreenElement']) Object.defineProperty(doc, name, { configurable: true, get: seen });
+    for (const name of ['fullscreen', 'webkitIsFullScreen']) Object.defineProperty(doc, name, { configurable: true, get() { return Boolean(seen.call(this)); } });
+    const leave = function () {
+      if (this !== document || realElement.call(this) || !preserveFullscreenEnabled || !hostIsFullscreen) return origExitFs.call(this);
+      emitToController('REQUEST_HOST_FULLSCREEN', { enter: false });
+      return Promise.resolve();
+    };
+    for (const name of ['exitFullscreen', 'webkitExitFullscreen', 'webkitCancelFullScreen']) if (name in doc) doc[name] = leave;
+  }
 
   function interceptFullscreen(target, origFn, args) {
     if (!preserveFullscreenEnabled || bypassFullscreenHook) {
@@ -547,7 +602,7 @@
     }
     pendingFsTarget = target;
     pendingFsArgs = args;
-    emitToController('REQUEST_HOST_FULLSCREEN', { enter: !hostIsFullscreen });
+    emitToController('REQUEST_HOST_FULLSCREEN', { enter: true });
     return Promise.resolve();
   }
 
@@ -557,9 +612,11 @@
     };
   }
   if (origWebkitReqFs) {
-    Element.prototype.webkitRequestFullscreen = function (...args) {
-      return interceptFullscreen(this, origWebkitReqFs, args);
-    };
+    for (const name of ['webkitRequestFullscreen', 'webkitRequestFullScreen']) {
+      Element.prototype[name] = function (...args) {
+        return interceptFullscreen(this, origWebkitReqFs, args);
+      };
+    }
   }
 
   // --- Universal Player Detection (JWPlayer 8 / Video.js / Plyr / hls.js / HTML5 <video>) ---
@@ -695,6 +752,9 @@
     return false;
   }
 
+  // Le lecteur renonce pour de bon (une playlist qui ne vient pas en 10 s lui suffit) et ne réessaie jamais
+  const gaveUp = (engine) => (e) => emitToController('PLAYER_ERROR', { lecteur: engine, code: e?.code ?? e?.details ?? null, texte: String(e?.message || e?.type || '').slice(0, 120) });
+
   let playerHooked = false;
   function tryHookPlayers() {
     if (playerHooked) return;
@@ -718,6 +778,9 @@
         }
       });
       jw.on('ready', emitLevels);
+      jw.on('error', gaveUp('jwplayer'));
+      jw.on('setupError', gaveUp('jwplayer'));
+      if (jw.getState() === 'error') gaveUp('jwplayer')();
       if (jw.getState() && jw.getState() !== 'idle') emitLevels();
       return;
     }
@@ -731,6 +794,7 @@
         emitToController('QUALITY_INFO', { engine: 'hlsjs', levels, currentIndex: hls.currentLevel, currentHeight: cur?.height || null });
       };
       emitHls();
+      hls.on('hlsError', (_e, data) => { if (data?.fatal) gaveUp('hlsjs')(data); });
       hls.on('hlsLevelSwitched', (_e, data) => {
         const levels = getQualityLevels();
         const lvl = levels[data?.level];
@@ -861,7 +925,7 @@
           preserveFullscreenEnabled = payload.preserveFullscreen;
         }
         if (typeof payload?.hostIsFullscreen === 'boolean') {
-          hostIsFullscreen = payload.hostIsFullscreen;
+          setHostFullscreen(payload.hostIsFullscreen);
         }
         if (typeof payload?.listen === 'boolean') listening = payload.listen;
         if (typeof payload?.skipSiteIntro === 'boolean') {

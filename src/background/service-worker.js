@@ -516,6 +516,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       }
 
+      // Le code que la page ne voit pas : sans en-tête CORS, un refus du serveur vidéo y arrive vide
+      case MSG.PROBE: {
+        const stop = AbortSignal.timeout(5000);
+        const http = await fetch(msg.url, { headers: { Range: 'bytes=0-1' }, credentials: 'omit', cache: 'no-store', signal: stop }).then((r) => { r.body?.cancel(); return r.status; }, () => 0);
+        sendResponse({ ok: true, http });
+        break;
+      }
+
       case MSG.LISTENED: {
         noteListening(msg.detail || {});
         await onListened(msg.detail || {});

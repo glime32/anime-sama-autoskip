@@ -81,6 +81,67 @@
     }
     return end;
   }
+  // --- pannes : le lecteur a renoncé, ou ne donne plus rien. La page en prépare un autre pendant ce temps (host-controller.js).
+
+  // Où il en est, et s'il veut que ça joue : gardés à jour tant que le lecteur marche, relus quand il lâche
+  let spot = 0;
+  let wantsPlay = false;
+  let broken = null;
+  let quiet = false;
+  let alive = performance.now();
+  let lastSeen = { t: -1, end: -1 };
+  let link = {};
+  const linkAge = () => (link.depuis ? Math.round((Date.now() - link.depuis) / 60000) : null);
+  // Le serveur refuse, mais la réserve joue encore : la page prépare un remplaçant sans rien montrer
+  let sick = false;
+  let refusals = [];
+  let refusedAt = null;
+  function tellSick(reason, detail = {}, at = bufferedEnd()) {
+    if (sick || preloading || broken || !video) return;
+    sick = true;
+    log('lecteur_malade', { raison: reason, reserve: bufferedEnd() - video.currentTime, lien_min: linkAge(), ...detail }, 'alerte');
+    toHost('PLAYER_SICK', { reason, at, url: asked });
+  }
+  let asked = null;
+  function onRefused({ http, url }) {
+    asked = url;
+    const now = performance.now();
+    refusals = [...refusals.filter((t) => now - t < 30000), now];
+    if (refusals.length > 1) tellSick('refus', { http });
+  }
+  function giveUp(reason, detail = {}) {
+    if (preloading) {
+      if (warm.failed || warm.ready) return;
+      warm.failed = true;
+      clearTimeout(warm.timer);
+      log('suite_ratee', { raison: reason, ...detail }, 'alerte');
+      toHost('PRELOAD_FAILED', { reason, url: asked });
+      return;
+    }
+    if (broken) return;
+    broken = reason;
+    log('panne', { raison: reason, ou: spot, en_lecture: wantsPlay, lien_min: linkAge(), ...detail }, 'erreur');
+    toHost('PLAYER_BROKEN', { reason, at: spot, paused: !wantsPlay, url: asked });
+  }
+  function watchLife() {
+    if (preloading || !video) return;
+    const end = video.buffered.length ? bufferedEnd() : -1;
+    const moved = video.currentTime !== lastSeen.t;
+    if (moved || end !== lastSeen.end || (video.readyState >= 3 && !video.paused) || !wantsPlay || siteIntro || !navigator.onLine) alive = performance.now();
+    // Un lecteur qui a renoncé finit parfois sa réserve : il joue encore, mais ne chargera plus rien
+    if (broken && moved && video.readyState >= 3 && !video.paused && video.currentTime > lastSeen.t && lastSeen.t > 0) {
+      if (broken === 'muet') {
+        broken = null;
+        log('panne_finie');
+        toHost('PLAYER_ALIVE', {});
+      } else toHost('PLAYER_AT', { at: video.currentTime });
+    }
+    lastSeen = { t: video.currentTime, end };
+    if (!broken && video.readyState >= 2 && !video.seeking) spot = video.currentTime;
+    if (wantsPlay && link.fin && Date.now() > link.fin - 180000) tellSick('lien_perime');
+    if (performance.now() - alive > (video.readyState ? 25000 : 12000)) giveUp('muet', { etat: video.readyState });
+  }
+
   const holds = (from, to) => {
     for (let i = 0; i < video.buffered.length; i++) if (video.buffered.start(i) <= from + 0.3 && video.buffered.end(i) >= to) return true;
     return false;
@@ -88,7 +149,7 @@
 
   function applyPrefs() {
     if (preloading || !state.playerPrefs || !state.settings) return;
-    if (state.settings.preserveVolume && typeof state.playerPrefs.volume === 'number') {
+    if (!quiet && state.settings.preserveVolume && typeof state.playerPrefs.volume === 'number') {
       settingVolume = true;
       toMain('SET_VOLUME', { volume: state.playerPrefs.volume, muted: Boolean(state.playerPrefs.muted) });
       later(() => { settingVolume = false; }, 350);
@@ -131,6 +192,13 @@
 
   function goTo(to, attempt = 1, again = 0) {
     own = { to, until: performance.now() + 20000, again: own?.to === to ? Math.max(again, own.again) : again };
+    // Le serveur vient de refuser cet endroit : y sauter arrêterait tout. Le remplaçant y arrive à sa place.
+    if (refusedAt !== null && Math.abs(refusedAt - to) < 3 && !holds(to, to + 2)) {
+      if (broken) return;
+      spot = to;
+      giveUp('arrivee_refusee', { vers: to });
+      return;
+    }
     toMain('SEEK', { time: to, keepPlaying: true, direct: attempt > 1 });
     // Pendant un blocage, « timeupdate » se tait : on regarde nous-mêmes
     clearInterval(pulse);
@@ -358,10 +426,10 @@
 
   // --- épisode préchargé : muet, placé après ce qui serait sauté, puis en pause jusqu'à son tour
 
-  const warm = { seekAt: 0, playAt: 0, tries: 0, held: 0, played: false, fetched: false, ready: false, timer: null };
+  const warm = { seekAt: 0, playAt: 0, tries: 0, held: 0, played: false, fetched: false, ready: false, failed: false, timer: null };
   const startPoint = () => Math.max(0, Number(state.preloadTargetStart) || 0);
   function drivePreload() {
-    if (!preloading || !configured || !video) return;
+    if (!preloading || !configured || !video || warm.failed) return;
     const target = startPoint();
     const now = performance.now();
     if (warm.ready) {
@@ -415,7 +483,17 @@
   }
   function startPreloadClock() {
     if (!preloading || warm.timer) return;
-    warm.timer = later(() => { if (preloading && !warm.ready) readyToSwap({ bufferedAhead: 0, fallbackTimeout: true }); }, 25000);
+    // Rien du tout au bout de 9 s : le serveur se tait (3x18), et le lecteur renoncera. Sans réserve au bout de 25 s : pareil.
+    warm.timer = later(() => {
+      if (!preloading || warm.ready) return;
+      if (!video?.readyState) return giveUp('muet');
+      warm.timer = later(() => {
+        if (!preloading || warm.ready) return;
+        const ahead = bufferedEnd() - video.currentTime;
+        if (video.readyState >= 2 && ahead >= 2 && Math.abs(video.currentTime - startPoint()) < 8) readyToSwap({ bufferedAhead: round(ahead), fallbackTimeout: true });
+        else giveUp('sans_reserve', { reserve: ahead, etat: video.readyState });
+      }, 16000);
+    }, 9000);
     const beat = every(() => (preloading ? drivePreload() : clearInterval(beat)), 700);
   }
 
@@ -444,6 +522,7 @@
     listen(v, 'seeking', () => {
       if (preloading) return drivePreload();
       const to = v.currentTime;
+      if (!broken && v.readyState) spot = to;
       if (own && Math.abs(to - own.to) < 2 && performance.now() < own.until) return;
       if (undoneByOther(to)) return;
       // Reprise au chargement, ou petit recalage du lecteur : ce n'est pas un geste
@@ -473,18 +552,28 @@
       }, 1200);
     };
     for (const type of ['pause', 'waiting', 'stalled', 'emptied']) listen(v, type, stopped);
-    listen(v, 'pause', () => { if (!preloading) log('pause'); });
+    listen(v, 'pause', () => {
+      if (preloading) return;
+      log('pause');
+      // Un lecteur qui lâche se met aussi en pause : ce n'est pas lui
+      later(() => { if (v.paused && !broken) wantsPlay = false; }, 400);
+    });
     listen(v, 'play', () => {
       if (preloading) return;
+      wantsPlay = true;
       log('lecture');
       applyPrefs();
     });
-    listen(v, 'error', () => log('erreur_video', { code: v.error?.code, texte: String(v.error?.message || '').slice(0, 120) }, 'erreur'));
+    listen(v, 'error', () => {
+      log('erreur_video', { code: v.error?.code, texte: String(v.error?.message || '').slice(0, 120) }, 'erreur');
+      // Certains lecteurs se réparent seuls (une image abîmée) : on leur laisse le temps
+      if (v.error) later(() => { if (video === v && v.error) giveUp('erreur_video', { code: v.error.code }); }, 1500);
+    });
     listen(v, 'ended', () => {
       if (!preloading && state.settings?.enabled && canAdvance()) nextEpisode('fin');
     });
     listen(v, 'volumechange', () => {
-      if (preloading || settingVolume || siteIntro) return;
+      if (preloading || settingVolume || siteIntro || quiet) return;
       toHost('VOLUME_CHANGED', { volume: Math.round(v.volume * 1000) / 1000, muted: Boolean(v.muted) });
     });
     if (v.readyState >= 1) metadata();
@@ -518,8 +607,21 @@
       if (!preloading && payload?.height) toHost('QUALITY_CHANGED', payload);
     } else if (event === 'REQUEST_HOST_FULLSCREEN') {
       if (!preloading) toHost('REQUEST_HOST_FULLSCREEN', payload);
-    } else if (event === 'PREFETCH_RESULT') log('arrivee_au_chaud', payload);
+    } else if (event === 'PREFETCH_RESULT') {
+      const { url, sur, ...shown } = payload;
+      log('arrivee_au_chaud', shown);
+      const none = payload.segments.startsWith('0/');
+      if (none && !preloading && navigator.onLine) {
+        asked = url;
+        // « sur » : ce serveur a déjà donné des morceaux ici, ce n'est donc pas une règle du navigateur qui bloque
+        if (sur) refusedAt = payload.vers;
+        tellSick('arrivee_refusee', { http: payload.http, vers: payload.vers }, payload.vers);
+      } else if (!none && refusedAt !== null && Math.abs(refusedAt - payload.vers) < 3) refusedAt = null;
+    } else if (event === 'REFUSED') onRefused(payload);
+    else if (event === 'ASKED') asked = payload.url;
+    else if (event === 'LINK') link = payload;
     else if (event === 'NOTE') log(payload.type, payload.detail);
+    else if (event === 'PLAYER_ERROR') giveUp('lecteur', payload);
   });
 
   // --- ordres de la page
@@ -549,6 +651,7 @@
   let starting = null;
   function startAlone() {
     if (starting) return;
+    wantsPlay = true;
     const asked = performance.now();
     let refused = false;
     const push = () => {
@@ -568,6 +671,25 @@
     };
     starting = every(push, 300);
     push();
+  }
+
+  // Le navigateur refuse le son tant qu'il n'a touché à rien dans la page : muet vaut mieux qu'arrêté, et son premier
+  // geste rend le son
+  function playQuietly(e) {
+    log('lecture_refusee', { texte: `${e.name} : ${e.message}`.slice(0, 90) }, 'alerte');
+    if (e.name !== 'NotAllowedError' || quiet || !video) return;
+    quiet = true;
+    toMain('SET_VOLUME', { muted: true });
+    video.muted = true;
+    toMain('PLAY', {});
+    video.play().catch(() => {});
+    const back = () => {
+      if (!quiet) return;
+      toMain('SET_VOLUME', { volume: state.playerPrefs?.volume ?? 1, muted: Boolean(state.playerPrefs?.muted) });
+      later(() => { quiet = false; }, 400);
+    };
+    for (const type of ['pointerdown', 'keydown']) listen(document, type, back, { capture: true, once: true });
+    toHost('QUIET', {});
   }
 
   const orders = {
@@ -655,19 +777,29 @@
       // Le lecteur a parfois sa propre reprise : on repart d'où l'épisode doit commencer
       const start = startPoint();
       const asked = performance.now();
+      spot = start;
+      wantsPlay = !p?.paused;
+      broken = null;
+      sick = false;
+      refusals = [];
+      refusedAt = null;
+      alive = asked;
       own = { to: start, until: asked + 12000, again: -10 };
       if (video && (video.currentTime > start + 3 || video.currentTime < start - 1.5)) {
         log('mauvais_depart', { attendu: start }, 'alerte');
         goTo(start);
       }
-      toMain('PLAY', {});
-      video?.play().catch(() => {});
+      if (wantsPlay) {
+        toMain('PLAY', {});
+        video?.play().catch(playQuietly);
+      }
       if (video) {
         const seen = () => log('suite_affichee', { ms: Math.round(performance.now() - asked), prete: warm.ready });
         video.requestVideoFrameCallback ? video.requestVideoFrameCallback(seen) : listen(video, 'playing', seen, { once: true });
       }
       toMain('HIDE_CONTROLS', {});
       flushAudio();
+      if (warm.failed) giveUp('suite_ratee');
       toHost('ACTIVATED_OK', { currentTime: round(video?.currentTime), duration: video?.duration || null });
     },
     UNDO_SKIP(p) {
@@ -697,7 +829,7 @@
     if (k === 'f' && state.settings?.preserveFullscreen) {
       e.preventDefault();
       e.stopPropagation();
-      toHost('REQUEST_HOST_FULLSCREEN', { toggle: true });
+      if (!e.repeat) toHost('REQUEST_HOST_FULLSCREEN', { toggle: true });
     } else if (k === 'u') toHost('REQUEST_UNDO_KEY', {});
   }, { capture: true });
 
@@ -708,6 +840,7 @@
     }
   });
   mo.observe(document.documentElement, { childList: true, subtree: true });
+  every(watchLife, 1000);
   listen(window, 'pagehide', () => mo.disconnect());
 
   findVideo();
