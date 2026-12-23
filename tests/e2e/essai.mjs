@@ -1,146 +1,197 @@
-// Essai réel dans un Helium sans fenêtre, muet, au profil jetable (aucune position de reprise gardée).
-//   node tests/e2e/essai.mjs my-hero-academia/saison2 19:576:3 16:612:32
-// Chaque étape : épisode:position de départ:secondes de lecture. MAJ recharge l'extension en pleine lecture.
-import { spawn, execFileSync } from 'node:child_process';
+// Essai réel : le vrai site, le vrai lecteur, dans un Helium sans fenêtre, muet, au profil jetable
+// (aucune position de reprise gardée).
+//   node tests/e2e/essai.mjs my-hero-academia/saison2 [--lecteur Uqload] [--limite 100] ÉTAPE…
+// Étapes : 16:0:30         épisode 16, départ à 0 s, 30 s de lecture
+//          16:ecoute:60    attend (60 s au plus) que l'épisode 16 ait été écouté et comparé à ses voisins
+//          suite:1300:40   dans l'épisode en cours, va à 1300 s et regarde 40 s (enchaînement compris)
+//          recharger:0:15  recharge la page et regarde 15 s sans rien toucher
+//          recule:2:6      deux appuis sur la flèche gauche, puis regarde 6 s
+//          MAJ             recharge l'extension en pleine lecture
+//          journal         le journal de l'extension
+// EXT=dossier[,dossier…]   une autre version, ou d'autres extensions à côté
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { ouvrirHelium, attendre } from '../banc/helium.mjs';
 
-const [serie, ...plan] = process.argv.slice(2);
-const ext = process.env.EXT || path.resolve(import.meta.dirname, '../..');
-const profil = fs.mkdtempSync(path.join(os.tmpdir(), 'autoskip-essai-'));
-const port = 19000 + (process.pid % 900);
-const attendre = (ms) => new Promise((r) => setTimeout(r, ms));
+const args = process.argv.slice(2);
+const option = (nom, defaut) => { const i = args.indexOf(nom); return i < 0 ? defaut : args.splice(i, 2)[1]; };
+const lecteurVoulu = option('--lecteur', null);
+const limiteSec = Number(option('--limite', 100));
+const [chemin, ...plan] = args;
+const [serie, saison, langue = 'vostfr'] = chemin.split('/');
+const extension = process.env.EXT || path.resolve(import.meta.dirname, '../..');
+
 const debut = Date.now();
-const dire = (...a) => console.log(`${Math.round((Date.now() - debut) / 1000)}s`, ...a);
+const dire = (...a) => console.log(`${String(Math.round((Date.now() - debut) / 1000)).padStart(3)}s`, ...a);
+const h = await ouvrirHelium({ extension, limiteSec, surErreur: (e) => dire('ERREUR', String(e).slice(0, 400)) });
+const { js, page } = h;
 
-fs.mkdirSync(`${profil}/Default`);
-fs.writeFileSync(`${profil}/Default/Preferences`, JSON.stringify({ extensions: { ui: { developer_mode: true } } }));
-spawn('/usr/bin/helium-browser', [
-  `--user-data-dir=${profil}`, `--remote-debugging-port=${port}`,
-  `--disable-extensions-except=${ext}`, `--load-extension=${ext}`,
-  '--headless=new', '--mute-audio', '--no-first-run', '--autoplay-policy=no-user-gesture-required',
-  '--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
-  'about:blank'
-], { stdio: 'ignore', detached: true });
+const fondDe = async () => {
+  const t = (await h.cibles()).find((c) => c.type === 'service_worker' && c.url.includes('service-worker'));
+  return t && h.entrer(t);
+};
+const bandeau = () => js(page, `[...document.querySelectorAll('.as-chip-text')].map((e) => e.textContent).join(' // ')`);
+const lecteur = async () => {
+  const src = await js(page, `document.getElementById('playerDF')?.src`);
+  const t = (await h.cibles()).find((c) => c.type === 'iframe' && c.url === src);
+  return t && h.entrer(t);
+};
+const SUIVI = `(() => {
+  const v = document.querySelector('video');
+  if (!v || window.sauts) return;
+  window.sauts = [];
+  window.blocages = 0;
+  let t = v.currentTime;
+  let vu = performance.now();
+  v.addEventListener('timeupdate', () => {
+    const recul = t - v.currentTime;
+    if (Math.abs(recul) > 2.5 || recul > 0.3) sauts.push(t.toFixed(1) + '→' + v.currentTime.toFixed(1));
+    if (performance.now() - vu > 2500 && !v.paused) blocages++;
+    t = v.currentTime;
+    vu = performance.now();
+  });
+})()`;
 
-function finir(code) {
-  try { execFileSync('pkill', ['-9', '-f', `user-data-dir=${profil}`]); } catch {}
-  fs.rmSync(profil, { recursive: true, force: true, maxRetries: 5 });
-  process.exit(code);
-}
-setTimeout(() => { dire('temps écoulé'); finir(1); }, 100000);
+// Ce qui reste affiché par-dessus la vidéo
+const BOUTONS = `(() => {
+  const vu = (e) => { const s = e && getComputedStyle(e); return Boolean(e && e.offsetParent !== null && s.visibility !== 'hidden' && Number(s.opacity) > 0.05); };
+  const jw = document.querySelector('.jwplayer');
+  return {
+    calquePause: vu(document.querySelector('.anime-pause-overlay')),
+    boutons: jw ? !jw.classList.contains('jw-flag-user-inactive') : null,
+    reprise: vu(document.getElementById('resume-overlay')),
+    pause: document.querySelector('video').paused
+  };
+})()`;
 
-async function connecter() {
-  for (let i = 0; i < 60; i++) {
-    await attendre(200);
-    try { return (await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()).webSocketDebuggerUrl; } catch {}
+async function pret() {
+  for (let i = 0; i < 100; i++) {
+    const l = await lecteur();
+    if (l && (await js(l, `document.querySelector('video')?.readyState >= 1`))) return l;
+    if (l) await js(l, `void document.querySelector('video')?.play()?.catch(() => {})`);
+    await attendre(400);
   }
-  throw new Error("Helium n'a pas démarré");
+  return null;
+}
+
+async function choisir(ep) {
+  // Le site remet parfois l'épisode 1 pendant son démarrage
+  for (let calme = 0; calme < 4; calme++) {
+    const change = await js(page, `(() => {
+      const s = document.getElementById('selectEpisodes');
+      if (s.selectedIndex === ${ep - 1}) return false;
+      s.selectedIndex = ${ep - 1};
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`);
+    if (change) calme = -1;
+    await attendre(700);
+  }
+}
+
+async function regarder(position, duree) {
+  let l = await pret();
+  if (!l) return dire('le lecteur ne répond pas');
+  await js(l, `${SUIVI}; (() => { const v = document.querySelector('video'); v.muted = true; v.play().catch(() => {}); })()`);
+  if (position) {
+    await attendre(1500);
+    await js(l, `document.querySelector('video').currentTime = ${position}`);
+  }
+  let avant = await js(page, `document.getElementById('playerDF')?.src`);
+  let quitte = null;
+  let boutons = 0;
+  const fin = Date.now() + duree * 1000;
+  while (Date.now() < fin) {
+    await attendre(250);
+    const src = await js(page, `document.getElementById('playerDF')?.src`);
+    if (src !== avant) {
+      avant = src;
+      quitte = Date.now();
+      dire('→ épisode', await js(page, `document.getElementById('selectEpisodes').selectedIndex + 1`), '| bannière :', await js(page, `document.getElementById('asNextBanner')?.innerText?.replace(/\\n/g, ' · ')`));
+      l = await pret();
+      await js(l, SUIVI);
+    }
+    if (quitte && l && (await js(l, `(() => { const v = document.querySelector('video'); return !v.paused && v.readyState >= 3; })()`))) {
+      dire(`l'image repart en ${((Date.now() - quitte) / 1000).toFixed(1)} s à`, await js(l, `document.querySelector('video').currentTime.toFixed(1)`));
+      quitte = null;
+      boutons = Date.now() + 4000;
+    }
+    if (boutons && Date.now() > boutons) {
+      boutons = 0;
+      dire('4 s après :', JSON.stringify(await js(l, BOUTONS)));
+    }
+  }
+  const etat = await js(l, `(() => { const v = document.querySelector('video'); return { t: v.currentTime.toFixed(1), d: Math.round(v.duration), pause: v.paused, v: v.volume, sauts: sauts.join(' '), blocages }; })()`);
+  dire(`épisode ${await js(page, `document.getElementById('selectEpisodes').selectedIndex + 1`)} |`, await bandeau(), '|', JSON.stringify(etat));
 }
 
 try {
-  const ws = new WebSocket(await connecter());
-  await new Promise((r) => { ws.onopen = r; });
-  let n = 0;
-  const attentes = {};
-  const sessions = {};
-  ws.onmessage = (e) => {
-    const m = JSON.parse(e.data);
-    if (m.method === 'Runtime.exceptionThrown') {
-      const d = m.params.exceptionDetails;
-      if ((d.url || d.stackTrace?.callFrames?.[0]?.url || '').startsWith('chrome-extension')) dire('ERREUR', d.exception?.description || d.text);
-    }
-    attentes[m.id]?.(m.result);
-  };
-  const cdp = (method, params = {}, sessionId) => new Promise((r) => {
-    const id = ++n;
-    attentes[id] = r;
-    ws.send(JSON.stringify({ id, method, params, sessionId }));
-    setTimeout(r, 9000);
-  });
-  const cibles = async () => (await cdp('Target.getTargets')).targetInfos;
-  const entrer = async (t) => {
-    if (!sessions[t.targetId]) {
-      sessions[t.targetId] = (await cdp('Target.attachToTarget', { targetId: t.targetId, flatten: true })).sessionId;
-      await cdp('Runtime.enable', {}, sessions[t.targetId]);
-    }
-    return sessions[t.targetId];
-  };
-  const js = async (s, expression) =>
-    (await cdp('Runtime.evaluate', { returnByValue: true, awaitPromise: true, expression }, s))?.result?.value;
-
-  const fond = await entrer((await cibles()).find((t) => t.type === 'service_worker' && t.url.includes('service-worker')));
-  const page = await entrer((await cibles()).find((t) => t.type === 'page'));
-  await cdp('Page.navigate', { url: `https://anime-sama.tv/catalogue/${serie}/vostfr/` }, page);
-  const bandeau = () => js(page, `[...document.querySelectorAll('.as-chip-text')].map((e) => e.textContent).join(' // ')`);
-  for (let i = 0; i < 80 && !(await bandeau())?.includes('OP'); i++) await attendre(500);
-
-  const lecteur = async () => {
-    const src = await js(page, `document.getElementById('playerDF')?.src`);
-    const t = (await cibles()).find((c) => c.type === 'iframe' && c.url === src);
-    return t && entrer(t);
-  };
+  await h.aller(`https://anime-sama.tv/catalogue/${serie}/${saison}/${langue}/`);
+  for (let i = 0; i < 90 && !/OP|ED|Mid|Analyse/.test((await bandeau()) || ''); i++) await attendre(400);
+  await attendre(1500);
+  if (lecteurVoulu) {
+    await js(page, `(() => {
+      const s = document.getElementById('selectLecteurs');
+      const i = [...s.options].findIndex((o) => o.textContent.toLowerCase().includes(${JSON.stringify(lecteurVoulu.toLowerCase())}));
+      if (i >= 0 && s.selectedIndex !== i) { s.selectedIndex = i; s.dispatchEvent(new Event('change', { bubbles: true })); }
+    })()`);
+    await attendre(2500);
+  }
 
   for (const etape of plan) {
+    const [ep, position, duree] = etape.split(':');
     if (etape === 'MAJ') {
-      const f = `${ext}/manifest.json`;
+      const f = `${extension}/manifest.json`;
       const avant = fs.readFileSync(f, 'utf8');
       const m = JSON.parse(avant);
       m.version += '.1';
       fs.writeFileSync(f, JSON.stringify(m));
-      cdp('Runtime.evaluate', { expression: 'chrome.runtime.reload()' }, fond);
+      h.cdp('Runtime.evaluate', { expression: 'chrome.runtime.reload()' }, await fondDe());
       await attendre(6000);
       fs.writeFileSync(f, avant);
       dire('mise à jour |', await bandeau());
-      continue;
-    }
-    const [ep, position, duree] = etape.split(':').map(Number);
-    // Le site remet parfois l'épisode 1 pendant son démarrage
-    for (let calme = 0; calme < 6; calme++) {
-      const change = await js(page, `(() => {
-        const s = document.getElementById('selectEpisodes');
-        if (s.selectedIndex === ${ep - 1}) return false;
-        s.selectedIndex = ${ep - 1};
-        s.dispatchEvent(new Event('change', { bubbles: true }));
-        return true;
-      })()`);
-      if (change) calme = -1;
-      await attendre(1000);
-    }
-    let l;
-    let pret = false;
-    for (let i = 0; i < 80 && !pret; i++) {
-      l = await lecteur();
-      pret = l && (await js(l, `document.querySelector('video')?.readyState >= 1`));
-      if (l && !pret) await js(l, `void document.querySelector('video')?.play()`);
-      if (!pret) await attendre(500);
-    }
-    if (!pret) {
-      dire(`épisode ${ep} : le lecteur ne répond pas`, l ? '(vidéo pas chargée)' : '(cadre absent)');
-      continue;
-    }
-    await js(l, `(() => {
-      const v = document.querySelector('video');
-      v.muted = true;
-      v.play();
-      if (window.sauts) return;
-      window.sauts = [];
-      let t = v.currentTime;
-      v.addEventListener('timeupdate', () => {
-        if (Math.abs(v.currentTime - t) > 2.5) sauts.push(t.toFixed(1) + '→' + v.currentTime.toFixed(1));
-        t = v.currentTime;
-      });
-    })()`);
-    if (position) {
+    } else if (etape === 'journal') {
+      await attendre(1500);
+      const lignes = (await js(await fondDe(), `journal.vider().then(() => journal.lire())`)) || [];
+      for (const { t, n, e, d } of lignes) {
+        const { serie, saison, ep, t: position, ...reste } = d;
+        console.log(`     ${t.slice(11, 23)} ${n ? n.toUpperCase() + ' ' : ''}${e}${ep ? ` E${ep}` : ''}${position != null ? ` à ${position}` : ''} ${JSON.stringify(reste)}`);
+      }
+    } else if (ep === 'recharger') {
+      await js(page, 'location.reload()');
       await attendre(2500);
-      await js(l, `document.querySelector('video').currentTime = ${position}`);
+      await regarder(0, Number(duree));
+    } else if (ep === 'recule') {
+      // De vraies touches, envoyées à la page : elles arrivent au cadre qui a le focus
+      const l = await lecteur();
+      await js(page, `document.getElementById('playerDF').focus()`);
+      await js(l, `document.querySelector('.jwplayer, video')?.focus()`);
+      for (let i = 0; i < Number(position); i++) {
+        for (const type of ['rawKeyDown', 'keyUp']) await h.cdp('Input.dispatchKeyEvent', { type, key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 }, page);
+        await attendre(500);
+        dire('flèche gauche, à', await js(l, `document.querySelector('video').currentTime.toFixed(1)`));
+      }
+      await regarder(0, Number(duree));
+    } else if (position === 'ecoute') {
+      if (ep !== 'suite') await choisir(Number(ep));
+      const n = Number(ep) || (await js(page, `document.getElementById('selectEpisodes').selectedIndex + 1`));
+      const t0 = Date.now();
+      let r = null;
+      while (Date.now() - t0 < Number(duree) * 1000) {
+        r = await js(await fondDe(), `chrome.storage.local.get(null).then((o) => { const k = Object.keys(o).find((x) => x.startsWith('as_found_v1:')); const f = k && o[k]; return f ? Object.fromEntries(Object.entries(f).map(([e, x]) => [e, { voisins: x.neighbours, early: x.early, themes: x.themes }])) : null; })`);
+        if (r?.[n] && !r[n].early && r[n].voisins.length >= 2) break;
+        await attendre(1000);
+      }
+      dire(`écoute après ${Math.round((Date.now() - t0) / 1000)} s :`, JSON.stringify(r));
+      dire(await bandeau());
+    } else {
+      if (ep !== 'suite') await choisir(Number(ep));
+      await regarder(Number(position), Number(duree));
     }
-    await attendre(duree * 1000);
-    dire(`épisode ${ep} |`, await bandeau(), '| à', await js(l, `document.querySelector('video').currentTime.toFixed(1)`), '| sauts', (await js(l, 'sauts')).join(' '));
   }
-  finir(0);
 } catch (e) {
   dire('échec', e.message);
-  finir(1);
+} finally {
+  h.fermer();
 }
+process.exit(0);

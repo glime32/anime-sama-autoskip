@@ -103,12 +103,14 @@ export function parseAnimeSkipTimeline(episode, actualDuration) {
     }))
     .filter((c) => c.end > c.start);
 
-  const introIdx = chapters.findIndex((c) => /intro/i.test(c.type));
+  // « Mixed Intro / Credits » : le générique défile par-dessus une vraie scène, qu'il ne faut pas passer
+  const introIdx = chapters.findIndex((c) => /intro/i.test(c.type) && !/^mixed/i.test(c.type));
   const introChap = introIdx >= 0 ? chapters[introIdx] : null;
-  const creditsIndex = chapters.findIndex(
-    (c) => /credits/i.test(c.type) && c.start >= actualDuration * SANITY.ED_MIN_START_RATIO
-  );
+  const isCredits = (c) => /credits/i.test(c.type) && c.start >= actualDuration * SANITY.ED_MIN_START_RATIO;
+  let creditsIndex = chapters.findIndex((c) => isCredits(c) && !/^mixed/i.test(c.type));
+  if (creditsIndex < 0) creditsIndex = chapters.findIndex(isCredits);
   const creditsChap = creditsIndex >= 0 ? chapters[creditsIndex] : null;
+  const mixed = chapters.filter((c) => /^mixed (intro|credits)/i.test(c.type));
 
   // Leading recap (before intro or near start)
   const recapChap = chapters.find(
@@ -241,6 +243,7 @@ export function parseAnimeSkipTimeline(episode, actualDuration) {
     isRichVerified,
     chapters,
     candidateMidSplits,
+    mixed,
     intro: introChap
       ? {
           start: introChap.start,
@@ -301,9 +304,9 @@ function parseAniSkip(results) {
       epLen: Number.isFinite(r.episodeLength) && r.episodeLength > 0 ? r.episodeLength : null,
       source: 'aniskip'
     };
-    if ((r.skipType === 'op' || r.skipType === 'mixed-op') && !out.op) {
+    if (r.skipType === 'op' && !out.op) {
       out.op = seg;
-    } else if ((r.skipType === 'ed' || r.skipType === 'mixed-ed') && !out.ed) {
+    } else if (r.skipType === 'ed' && !out.ed) {
       out.ed = seg;
     } else if (r.skipType === 'recap' && !out.recap) {
       out.recap = seg;
@@ -584,6 +587,9 @@ export function fuseTimestamps({
       confidence: 0.78
     };
   }
+
+  // Une fiche découpée à la main dit que ce générique défile par-dessus une scène : jamais passé d'office
+  for (const s of [opening, ending]) if (s && asTimeline?.mixed.some((m) => m.start < s.end - 5 && s.start < m.end - 5)) s.overStory = true;
 
   if (ending && asTimeline?.credits?.isNewTheme) {
     ending.isNewTheme = true;

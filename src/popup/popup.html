@@ -88,13 +88,8 @@
       </label>
 
       <label class="row check-row">
-        <span class="row-label">Comparaison audio des résumés</span>
-        <input type="checkbox" class="chk" id="opt-audioRecapDetection">
-      </label>
-
-      <label class="row check-row">
-        <span class="row-label">Reconnaissance audio OP/ED</span>
-        <input type="checkbox" class="chk" id="opt-audioThemeDetection">
+        <span class="row-label">Écouter les épisodes à l'avance (en essai, 100 Mo chacun)</span>
+        <input type="checkbox" class="chk" id="opt-listenAhead">
       </label>
     </section>
 
@@ -166,7 +161,10 @@
 
   <footer class="footer">
     <span class="hint"><span id="extVersion"></span> · F plein écran · U annuler</span>
-    <button type="button" class="link-btn" id="btnClearCache">Vider le cache</button>
+    <span class="links">
+      <button type="button" class="link-btn" id="btnJournal" title="Met le journal à jour et copie son chemin">Journal</button>
+      <button type="button" class="link-btn" id="btnClearCache">Vider le cache</button>
+    </span>
   </footer>
 
   <script type="module" src="popup.js"></script>

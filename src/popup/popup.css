@@ -376,6 +376,11 @@ body {
   background: var(--surface);
 }
 
+.links {
+  display: flex;
+  gap: 12px;
+}
+
 .hint {
   font-size: 11px;
   color: var(--text-muted);

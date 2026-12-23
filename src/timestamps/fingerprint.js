@@ -90,51 +90,96 @@
   }
 
   // Passages communs aux deux suites, en trames : { a, b, len, ber }.
-  function findCommon(a, b, { minSec = 3, windowSec = 2, maxBer = 0.35 } = {}) {
-    const w = Math.round(windowSec * FP_FPS);
+  // Première passe une trame sur « stride » et un décalage sur deux (les trames se recouvrent à 83 %),
+  // puis bords affinés trame par trame. Un long passage se trouve avec un grand pas, bien plus vite.
+  function findCommon(a, b, { minSec = 3, windowSec = 2, maxBer = 0.35, stride = 2, slack = 0.015, aFrom = 0, aTo = a.length, bFrom = 0, bTo = b.length } = {}) {
+    const w = Math.round((windowSec * FP_FPS) / stride);
     const minLen = Math.round(minSec * FP_FPS);
-    const limit = maxBer * 32 * w;
+    const limit = (maxBer + slack) * 32 * w;
     const found = [];
-    const dist = new Uint8Array(Math.min(a.length, b.length));
+    const dist = new Uint8Array(((Math.min(aTo - aFrom, bTo - bFrom) / stride) | 0) + 2);
 
-    for (let d = -(b.length - minLen); d <= a.length - minLen; d++) {
-      const a0 = Math.max(0, d);
-      const b0 = a0 - d;
-      const n = Math.min(a.length - a0, b.length - b0);
+    for (let d = aFrom - bTo + minLen; d <= aTo - bFrom - minLen; d += 2) {
+      const a0 = Math.max(aFrom, bFrom + d);
+      const n = Math.floor((Math.min(aTo, bTo + d) - a0) / stride);
       let sum = 0;
       let start = -1;
       let end = -1;
-      const close = () => {
-        if (start >= 0 && end - start >= minLen) {
-          let bits = 0;
-          for (let i = start; i < end; i++) bits += dist[i];
-          found.push({ a: a0 + start, b: b0 + start, len: end - start, ber: bits / (32 * (end - start)) });
+      for (let i = 0; i <= n; i++) {
+        if (i < n) {
+          const x = a[a0 + stride * i];
+          const y = b[a0 - d + stride * i];
+          let v = 16;
+          if (x !== 0 && y !== 0) {
+            v = x ^ y;
+            v -= (v >>> 1) & 0x55555555;
+            v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+            v = (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+          }
+          dist[i] = v;
+          sum += v;
+          if (i >= w) sum -= dist[i - w];
+          if (i < w - 1) continue;
+          if (sum <= limit) {
+            if (start < 0) start = i - w + 1;
+            end = i + 1;
+            continue;
+          }
         }
-        start = -1;
-      };
-      for (let i = 0; i < n; i++) {
-        const x = a[a0 + i];
-        const y = b[b0 + i];
-        dist[i] = x && y ? popcount(x ^ y) : 16;
-        sum += dist[i];
-        if (i >= w) sum -= dist[i - w];
-        if (i < w - 1) continue;
-        if (sum <= limit) {
-          if (start < 0) start = i - w + 1;
-          end = i + 1;
-        } else if (start >= 0 && i - w + 1 > end) {
-          close();
+        if (start >= 0 && (i === n || i - w + 1 > end)) {
+          if ((end - start) * stride >= minLen * 0.8) {
+            let bits = 0;
+            for (let k = start; k < end; k++) bits += dist[k];
+            found.push({ d, from: a0 + stride * start, to: a0 + stride * end, ber: bits / (32 * (end - start)) });
+          }
+          start = -1;
         }
       }
-      close();
     }
 
-    found.sort((x, y) => (0.5 - y.ber) * y.len - (0.5 - x.ber) * x.len);
+    found.sort((x, y) => (0.5 - y.ber) * (y.to - y.from) - (0.5 - x.ber) * (x.to - x.from));
     const kept = [];
     for (const f of found) {
-      if (!kept.some((k) => f.a < k.a + k.len && k.a < f.a + f.len)) kept.push(f);
+      if (kept.some((k) => f.from < k.a + k.len && k.a < f.to)) continue;
+      const run = refine(a, b, f);
+      if (run.len >= minLen && run.ber <= maxBer && !kept.some((k) => run.a < k.a + k.len && k.a < run.a + run.len)) kept.push(run);
     }
     return kept;
+  }
+
+  // Le meilleur décalage à une trame près, puis les bords là où l'accord cesse vraiment.
+  function refine(a, b, { d, from, to }) {
+    let best = null;
+    for (const shift of [d - 1, d, d + 1]) {
+      let bits = 0;
+      let n = 0;
+      for (let i = Math.max(from, shift); i < to && i - shift < b.length; i++) {
+        bits += a[i] && b[i - shift] ? popcount(a[i] ^ b[i - shift]) : 16;
+        n++;
+      }
+      if (n && (!best || bits / n < best.mean)) best = { shift, mean: bits / n };
+    }
+    const { shift, mean } = best;
+    const cut = (mean + 16) / 2;
+    const reach = Math.round(6 * FP_FPS);
+    const gain = (i) => cut - (i >= 0 && i < a.length && a[i] && b[i - shift] ? popcount(a[i] ^ b[i - shift]) : 16);
+    const mid = (from + to) >> 1;
+    const edge = (step, stop) => {
+      let sum = 0;
+      let top = 0;
+      let at = mid;
+      for (let i = mid; i !== stop; i += step) {
+        sum += gain(i);
+        if (sum > top) { top = sum; at = i; }
+        else if (top - sum > 16 * reach) break;
+      }
+      return at;
+    };
+    const first = edge(-1, Math.max(-1, shift - 1, from - reach));
+    const last = edge(1, Math.min(a.length, b.length + shift, to + reach)) + 1;
+    let bits = 0;
+    for (let i = first; i < last; i++) bits += a[i] && b[i - shift] ? popcount(a[i] ^ b[i - shift]) : 16;
+    return { a: first, b: first - shift, len: last - first, ber: bits / (32 * Math.max(1, last - first)) };
   }
 
   globalThis.asFingerprint = { FP_RATE, FP_SIZE, FP_HOP, FP_FPS, fingerprint, findCommon };

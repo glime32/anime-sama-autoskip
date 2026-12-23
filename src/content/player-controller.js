@@ -1,1078 +1,647 @@
 /**
- * ISOLATED-world controller inside video player iframes embedded in anime-sama.*.
- *
- * Manages:
- * - Preload mode (warm buffer -> pre-seek past t=0 recap/OP -> pause -> 0% GPU/CPU until swap)
- * - Active mode skip state machine:
- *     Start Recap, Opening, Mid-episode Intermission (Eyecatch), Ending, Post-Credits protection, Preview
- * - Post-OP native HTTP cache prefetch & Next-Episode preload trigger
- * - Audio recognition of repeated passages (fingerprints made by player-main.js, matched in the service worker)
- * - Mouse activity relay so persistent fullscreen button hides completely when mouse is still
- * - Volume/mute & quality preservation
+ * Dans le cadre du lecteur (monde isolé). Relie la vidéo aux décisions de passages.js et à la page anime-sama :
+ * préchargement de l'épisode suivant, sauts, volume et qualité gardés, journal.
+ * Ne touche jamais au son ni aux segments de la vidéo : player-main.js les lit au passage.
  */
 (() => {
   'use strict';
 
-  if (window === window.top) return;
+  if (window === window.top || !globalThis.asPassages) return;
   const origins = window.location.ancestorOrigins;
   const topOrigin = origins && origins.length > 0 ? origins[origins.length - 1] : '';
-  const ref = document.referrer || '';
-  const isAnimeSamaTop =
-    /^https?:\/\/([^/]+\.)?anime-sama\.[a-z]+$/i.test(topOrigin) ||
-    /^https?:\/\/([^/]+\.)?anime-sama\.[a-z]+\//i.test(ref);
-  if (!isAnimeSamaTop) return;
+  if (!/^https?:\/\/([^/]+\.)?anime-sama\.[a-z]+$/i.test(topOrigin)) return;
+
+  const { buildPassages, createSkipper, labelOf } = globalThis.asPassages;
+  const MAIN_CH = 'AS_PLAYER_MAIN';
+  const HOST_CH = 'AS_IFRAME_HOST';
+  const round = (n) => (Number.isFinite(n) ? Math.round(n * 10) / 10 : n);
 
   // Après une mise à jour, l'extension remet ses scripts dans la page ouverte : l'ancien
   // s'efface dès que le nouveau s'annonce.
   const life = new AbortController();
   const listen = (target, type, fn, opts = {}) => target.addEventListener(type, fn, { ...opts, signal: life.signal });
+  const timers = new Set();
+  const later = (fn, ms) => {
+    const id = setTimeout(() => { timers.delete(id); if (!life.signal.aborted) fn(); }, ms);
+    timers.add(id);
+    return id;
+  };
+  const every = (fn, ms) => {
+    const id = setInterval(() => { if (life.signal.aborted) clearInterval(id); else fn(); }, ms);
+    return id;
+  };
   document.dispatchEvent(new Event('as-autoskip-releve'));
   listen(document, 'as-autoskip-releve', () => {
     life.abort();
-    if (mo) mo.disconnect();
-    if (helloRetryTimer) clearInterval(helloRetryTimer);
-    if (preloadAbortTimer) clearTimeout(preloadAbortTimer);
+    mo?.disconnect();
+    timers.forEach(clearTimeout);
   });
 
-  const MAIN_CH = 'AS_PLAYER_MAIN';
-  const HOST_CH = 'AS_IFRAME_HOST';
-  const TARGET_ORIGIN = /^https?:\/\/([^/]+\.)?anime-sama\.[a-z]+$/i.test(topOrigin) ? topOrigin : '*';
-
   const frameId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  let isPreloadFrame = window.name === 'as-preload-frame';
-
-  let videoEl = null;
+  let preloading = window.name === 'as-preload-frame';
+  let video = null;
   let mo = null;
-  let state = {
-    settings: null,
-    timestamps: null,
-    descriptor: null,
-    playerPrefs: null,
-    hasNextEpisode: false,
-    hasNextSeason: false,
-    audioKinds: [],
-    preloadTargetStart: 0,
-    preloadPostOpTarget: 0
+  const state = {
+    settings: null, timestamps: null, descriptor: null, playerPrefs: null,
+    hasNextEpisode: false, hasNextSeason: false, audioKinds: [], preloadTargetStart: 0, preloadPostOpTarget: 0
   };
-
-  let guards = resetGuards();
-  let lastTickTs = 0;
-  let lastObservedTime = 0;
-  let applyingSavedVolume = false;
-  let siteIntroActive = false;
-  let activeEpisodeIndex = null;
+  let episodeIndex = null;
+  let configured = false;
+  let siteIntro = false;
+  let settingVolume = false;
   let qualityApplied = false;
-  let durationReported = 0;
-  let endingGuardUntil = 0;
-  let autoDismissResumeUntil = 0;
-  let receivedInitConfig = false;
-  let helloRetryTimer = null;
+  let durationTold = 0;
+  let dismissResumeUntil = 0;
 
-  // Morceaux d'empreinte reçus avant de connaître l'épisode ou sa durée
-  let pendingAudio = [];
-  let audioEpoch = 0;
-  let heardUntil = 0;
-
-  function resetGuards() {
-    return {
-      recapSkipped: false,
-      recapUndone: false,
-      opSkipped: false,
-      opUndone: false,
-      postOpRecapSkipped: false,
-      postOpRecapUndone: false,
-      intermissionSkipped: new Set(),
-      intermissionUndone: new Set(),
-      intermissionPrefetched: new Set(),
-      edHandled: false,
-      edUndone: false,
-      postCreditsNextTriggered: false,
-      nextEpisodeTriggered: false,
-      postRecapPrefetched: false,
-      postOpPrefetched: false,
-      nextPreloadRequested: false,
-      preloadReadySent: false,
-      activePromptKind: null
-    };
-  }
-
-  function postToMain(action, payload) {
+  function toMain(action, payload) {
     window.postMessage({ channel: MAIN_CH, dir: 'to-main', action, payload }, '*');
   }
-
-  function postToHost(event, payload) {
+  function toHost(event, payload) {
     try {
-      window.top.postMessage({ channel: HOST_CH, frameId, isPreload: isPreloadFrame, event, payload }, TARGET_ORIGIN);
+      window.top.postMessage({ channel: HOST_CH, frameId, isPreload: preloading, event, payload }, topOrigin);
     } catch {}
   }
 
-  function findVideo() {
-    const v = document.querySelector('video');
-    if (v && v !== videoEl) attachVideo(v);
-    return videoEl;
+  // --- journal (règle commune) : série par son numéro, jamais un titre ni une adresse
+
+  function log(event, detail = {}, level = 'noter') {
+    const d = state.descriptor;
+    const line = { serie: d?.malId || null, saison: d?.season, ep: d?.episode, t: round(video?.currentTime) };
+    if (preloading) line.avance = true;
+    for (const [k, v] of Object.entries(detail)) line[k] = round(v);
+    globalThis.journal?.[level](event, line);
   }
 
-  function applySavedPlayerPrefs() {
-    if (isPreloadFrame || !state.playerPrefs || !state.settings) return;
+  // --- vidéo
+
+  function bufferedEnd() {
+    let end = video.currentTime;
+    for (let i = 0; i < video.buffered.length; i++) {
+      if (video.buffered.start(i) <= video.currentTime + 0.5 && video.buffered.end(i) > end) end = video.buffered.end(i);
+    }
+    return end;
+  }
+  const holds = (from, to) => {
+    for (let i = 0; i < video.buffered.length; i++) if (video.buffered.start(i) <= from + 0.3 && video.buffered.end(i) >= to) return true;
+    return false;
+  };
+
+  function applyPrefs() {
+    if (preloading || !state.playerPrefs || !state.settings) return;
     if (state.settings.preserveVolume && typeof state.playerPrefs.volume === 'number') {
-      applyingSavedVolume = true;
-      postToMain('SET_VOLUME', {
-        volume: state.playerPrefs.volume,
-        muted: Boolean(state.playerPrefs.muted)
-      });
-      setTimeout(() => { applyingSavedVolume = false; }, 350);
+      settingVolume = true;
+      toMain('SET_VOLUME', { volume: state.playerPrefs.volume, muted: Boolean(state.playerPrefs.muted) });
+      later(() => { settingVolume = false; }, 350);
     }
-    if (state.settings.preserveQuality && state.playerPrefs.qualityHeight && !qualityApplied) {
-      postToMain('SET_QUALITY', { height: state.playerPrefs.qualityHeight });
-      qualityApplied = true;
+    applyQuality();
+  }
+  function applyQuality() {
+    if (!state.settings?.preserveQuality || !state.playerPrefs?.qualityHeight || qualityApplied) return;
+    toMain('SET_QUALITY', { height: state.playerPrefs.qualityHeight });
+    qualityApplied = true;
+  }
+
+  // --- sauts
+
+  // Son dernier appui dans le lecteur (souris, doigt, clavier)
+  let touched = -Infinity;
+  for (const type of ['pointerdown', 'pointerup', 'touchend', 'keydown']) {
+    listen(document, type, (e) => { if (e.isTrusted) touched = performance.now(); }, { capture: true, passive: true });
+  }
+
+  // Position que nous venons de demander. Un autre déplacement vient de lui, sauf si aucun appui ne
+  // l'a précédé et qu'il défait aussitôt le nôtre : c'est alors un autre script (la reprise d'une
+  // autre extension, celle du site), et on y retourne.
+  let own = null;
+  function undoneByOther(to) {
+    const now = performance.now();
+    if (!own || now > own.until || own.again >= 4 || now - touched < 1500 || Math.abs(to - own.to) <= 12) return false;
+    own.again++;
+    log('deplace_par_un_autre', { vers: to, remis: own.to, fois: own.again }, 'alerte');
+    later(() => {
+      if (own && now >= touched) goTo(own.to, 2, own.again);
+    }, own.again === 1 ? 0 : 700);
+    return true;
+  }
+  let steady = 0;
+  let progress = 0;
+  let previousTick = null;
+  let heardUntil = 0;
+  let pulse = null;
+
+  function goTo(to, attempt = 1, again = 0) {
+    own = { to, until: performance.now() + 20000, again: own?.to === to ? Math.max(again, own.again) : again };
+    toMain('SEEK', { time: to, keepPlaying: true, direct: attempt > 1 });
+    // Pendant un blocage, « timeupdate » se tait : on regarde nous-mêmes
+    clearInterval(pulse);
+    pulse = every(() => {
+      if (!skipper.pending) clearInterval(pulse);
+      tick();
+    }, 250);
+  }
+
+  const skipper = createSkipper({
+    seek: goTo,
+    landed({ passages, from, at }) {
+      if (own) own.until = performance.now() + 4000;
+      toHost('SKIP_EXECUTED', { label: labelOf(passages), from: round(from), to: round(at), ids: passages.map((p) => p.id) });
+      toMain('HIDE_CONTROLS', {});
+    },
+    next: (reason) => nextEpisode(reason),
+    prompt(p) {
+      if (p) toHost('SHOW_SKIP_PROMPT', { id: p.id, label: `Passer : ${labelOf([p]).replace(/ passée?$/, '').toLowerCase()}` });
+      else toHost('HIDE_SKIP_PROMPT', {});
+    },
+    log: (event, detail) => log(event, detail, event === 'saut_rate' ? 'erreur' : event === 'saut_retente' ? 'alerte' : 'noter')
+  });
+
+  // Une base lente (Anime-Skip met jusqu'à 20 s) corrige souvent les deux autres : on l'attend un peu
+  let waitingSince = 0;
+  function waitingForBase() {
+    if (!state.timestamps?.meta?.partial) return false;
+    if (!waitingSince) {
+      waitingSince = performance.now();
+      later(refresh, 45500);
+    }
+    return performance.now() - waitingSince < 45000;
+  }
+
+  function currentPassages() {
+    if (!state.settings?.enabled) return [];
+    return buildPassages(state.timestamps, state.settings, { kinds: state.audioKinds, until: heardUntil, waiting: waitingForBase() });
+  }
+
+  let described = '';
+  function refresh(fresh = false) {
+    const list = currentPassages();
+    if (fresh) skipper.reset(list);
+    else skipper.update(list);
+    const text = list.map((p) => `${p.kind} ${round(p.start)}→${round(p.stop)}${p.doubt ? ` (${p.doubt})` : ''}`).join(', ');
+    if (text !== described) {
+      described = text;
+      const m = state.timestamps?.meta || {};
+      log('passages', { liste: text || 'aucun', mesures: Boolean(m.analysed), calage: m.shift || 0, sources: (m.sourcesPresent || []).join('+'), attend_une_base: Boolean(m.partial) });
     }
   }
 
-  function clearPromptIfActive() {
-    if (guards.activePromptKind) {
-      guards.activePromptKind = null;
-      postToHost('HIDE_SKIP_PROMPT', {});
+  const canAdvance = () => Boolean(state.settings?.autoNextEpisode && (state.hasNextEpisode || state.hasNextSeason));
+  let leaving = false;
+  function nextEpisode(reason) {
+    if (leaving || preloading) return;
+    leaving = true;
+    log('suite_demandee', { raison: reason });
+    toHost('REQUEST_NEXT_EPISODE', { reason, at: video?.currentTime });
+  }
+
+  // --- réserve du lecteur : l'écoute d'avance s'arrête dès qu'elle pourrait le gêner
+
+  let low = false;
+  function watchBuffer(stalled = false) {
+    const end = bufferedEnd();
+    const ahead = end - video.currentTime;
+    const now = !video.paused && end < video.duration - 2 && (stalled || ahead < (low ? 20 : 8));
+    if (now === low) return;
+    low = now;
+    log('reserve', { secondes: ahead, basse: low });
+    toHost('BUFFER', { low });
+  }
+
+  // Met au chaud l'arrivée du prochain saut, pour qu'il ne charge rien
+  const warmed = new Set();
+  function warmAhead(t) {
+    if (!state.settings.preloadPostOpening) return;
+    for (const p of skipper.passages) {
+      if (p.start < t - 1 || p.kind === 'preview' || (p.kind === 'ending' && !p.scene) || p.mode !== 'auto') continue;
+      if (p.start > 180 && p.start - t > 60) return;
+      let to = p.stop;
+      for (const q of skipper.passages) if (q.start > p.start && q.start <= to + 3.5 && q.stop > to && q.kind !== 'ending' && q.kind !== 'preview') to = q.stop;
+      const key = Math.round(to);
+      if (warmed.has(key)) continue;
+      warmed.add(key);
+      if (!holds(to, to + 8)) toMain('PREFETCH_HLS_AT', { time: to });
+      return;
     }
   }
 
-  // Passages dont on connaît la position avec certitude : ils servent de modèle aux autres épisodes
-  function trustedSegments() {
-    const ts = state.timestamps;
-    if (!ts) return [];
-    const sure = (seg) => seg && seg.source !== 'audio' && Number.isFinite(seg.end);
-    const out = [];
-    if (sure(ts.opening) && ts.opening.confidence >= 0.9) out.push({ kind: 'op', start: ts.opening.start, end: ts.opening.end });
-    if (sure(ts.ending) && ts.ending.confidence >= 0.9) out.push({ kind: 'ed', start: ts.ending.start, end: ts.ending.end });
-    if (sure(ts.intermissions?.[0])) {
-      out.push({ kind: 'intermission', start: ts.intermissions[0].start, end: ts.intermissions[0].end });
-    }
-    if (sure(ts.preview) && !ts.preview.estimated) out.push({ kind: 'preview', start: ts.preview.start, end: ts.preview.end });
-    return out;
+  let nextAsked = false;
+  function prepareNext(t) {
+    if (nextAsked || !state.settings.preloadNextEpisode || !state.hasNextEpisode || video.paused || document.hidden) return;
+    const lead = Math.max(15, Math.min(120, Number(state.settings.preloadLeadSeconds) || 45));
+    const end = skipper.passages.find((p) => p.kind === 'ending')?.start ?? video.duration - 95;
+    if (t < end - lead) return;
+    nextAsked = true;
+    toHost('TRIGGER_PRELOAD_NEXT', {});
   }
 
+  let slow = 0;
+  function tick() {
+    if (!video || preloading) return;
+    const { currentTime: t, duration } = video;
+    if (!Number.isFinite(t) || !(duration > 120) || !state.settings?.enabled) return;
+    if (Math.abs(duration - durationTold) > 2) {
+      durationTold = duration;
+      toHost('VIDEO_METADATA', { duration });
+    }
+    if (dismissResumeUntil > performance.now() && document.getElementById('resume-overlay')) toMain('DISMISS_RESUME_PROMPT', {});
+    if (siteIntro || video.readyState < 2) {
+      if (!skipper.pending) return;
+    }
+    if (!video.seeking) {
+      if (previousTick !== null && t > previousTick && t - previousTick < 1.5) progress += t - previousTick;
+      previousTick = t;
+      steady = t;
+    }
+    skipper.tick(t, { seeking: video.seeking, playing: !video.paused, settled: progress >= 3, canAdvance: canAdvance(), duration });
+    if (performance.now() - slow > 900) {
+      slow = performance.now();
+      watchBuffer();
+      warmAhead(t);
+      prepareNext(t);
+    }
+  }
+
+  function newEpisode(index) {
+    if (index === null || index === episodeIndex) return;
+    const first = episodeIndex === null;
+    episodeIndex = index;
+    if (first) return;
+    startOver();
+    forgetAudio();
+  }
+  function startOver() {
+    leaving = false;
+    nextAsked = false;
+    progress = 0;
+    previousTick = null;
+    own = null;
+    described = '';
+    waitingSince = 0;
+    warmed.clear();
+    refresh(true);
+  }
+
+  // --- écoute au fil de la lecture : sert au calage, et de repli quand rien n'a été écouté à l'avance
+
+  let pendingAudio = [];
+  let audioEpoch = 0;
   function forgetAudio() {
     pendingAudio = [];
     audioEpoch++;
     heardUntil = 0;
   }
 
-  // Les bases ignorent le résumé trouvé à l'oreille : une mise à jour ne doit pas l'effacer
-  function keepAudioRecap(next) {
-    const old = state.timestamps;
-    if (next && !next.recap && old?.recap?.source === 'audio') next.recap = old.recap;
-    return next;
+  // Passages dont on connaît la position avec certitude : ils servent de modèle aux autres épisodes
+  function trustedSegments() {
+    const ts = state.timestamps;
+    if (!ts || ts.meta?.analysed) return [];
+    const sure = (seg) => seg && seg.source !== 'audio' && Number.isFinite(seg.end);
+    const out = [];
+    if (sure(ts.opening) && ts.opening.confidence >= 0.9) out.push({ kind: 'op', start: ts.opening.start, end: ts.opening.end });
+    if (sure(ts.ending) && ts.ending.confidence >= 0.9) out.push({ kind: 'ed', start: ts.ending.start, end: ts.ending.end });
+    if (sure(ts.intermissions?.[0])) out.push({ kind: 'intermission', start: ts.intermissions[0].start, end: ts.intermissions[0].end });
+    if (sure(ts.preview) && !ts.preview.estimated) out.push({ kind: 'preview', start: ts.preview.start, end: ts.preview.end });
+    return out;
   }
 
   function flushAudio() {
-    const desc = state.descriptor;
-    const duration = videoEl?.duration;
-    if (!desc?.seasonKey || !Number.isInteger(desc.episode) || !(duration > 300)) return;
+    const d = state.descriptor;
+    const duration = video?.duration;
+    if (!d?.seasonKey || !Number.isInteger(d.episode) || !(duration > 300)) return;
     if (!state.settings?.enabled || !state.settings.audioThemeDetection) {
       pendingAudio = [];
       return;
     }
     for (const chunk of pendingAudio.splice(0)) {
-      postToHost('NOTE_AUDIO', {
-        seasonKey: desc.seasonKey,
-        episode: desc.episode,
-        duration,
-        startSec: chunk.startSec,
-        endSec: chunk.endSec,
-        words: chunk.words,
-        trusted: trustedSegments(),
-        epoch: audioEpoch
+      toHost('NOTE_AUDIO', {
+        seasonKey: d.seasonKey, episode: d.episode, duration, startSec: chunk.startSec, endSec: chunk.endSec,
+        words: chunk.words, trusted: trustedSegments(), epoch: audioEpoch
       });
     }
   }
 
   function applyAudio({ found, epoch, endSec }) {
-    if (!found || epoch !== audioEpoch) return;
+    if (epoch !== audioEpoch) return;
     heardUntil = Math.max(heardUntil, endSec || 0);
-    if (!state.timestamps) state.timestamps = { intermissions: [], meta: {} };
+    if (state.timestamps?.meta?.analysed) return;
+    if (!found) return refresh();
+    state.timestamps ||= { intermissions: [], meta: {} };
     const ts = state.timestamps;
-    const settled = (seg) => seg && (seg.confidence || 0) >= 0.95 && seg.source !== 'audio';
+    const settled = (s) => s && (s.confidence || 0) >= 0.95 && s.source !== 'audio';
     for (const { kind, start, end } of found.segs) {
       const seg = { start, end, source: 'audio', confidence: 0.96 };
       if (kind === 'op' && !settled(ts.opening)) {
-        if (!ts.opening || Math.abs(ts.opening.start - start) > 1.5) {
-          guards.postOpPrefetched = false;
-          if (ts.postOpRecap && Math.abs(ts.postOpRecap.start - end) > 6) ts.postOpRecap = null;
-        }
+        if (ts.postOpRecap && Math.abs(ts.postOpRecap.start - end) > 6) ts.postOpRecap = null;
         ts.opening = seg;
         if (ts.recap) ts.recap.mergesIntoOp = start >= ts.recap.end - 0.5 && start - ts.recap.end <= 3.5;
-      } else if (kind === 'ed' && !settled(ts.ending)) {
-        ts.ending = seg;
-      } else if (kind === 'intermission' && !ts.intermissions?.some((im) => im.source !== 'audio')) {
-        ts.intermissions = [{ ...ts.intermissions?.[0], ...seg }];
-      } else if (kind === 'preview' && (!ts.preview || ts.preview.estimated)) {
-        ts.preview = seg;
-      }
+      } else if (kind === 'ed' && !settled(ts.ending)) ts.ending = seg;
+      else if (kind === 'intermission' && !ts.intermissions?.some((m) => m.source !== 'audio')) ts.intermissions = [{ ...ts.intermissions?.[0], ...seg }];
+      else if (kind === 'preview' && (!ts.preview || ts.preview.estimated)) ts.preview = seg;
+      log('entendu_en_direct', { passage: kind, de: start, vers: end });
     }
-    if (state.settings.audioRecapDetection) {
-      if (found.recapEnd && !ts.recap && !guards.recapUndone) {
-        const op = ts.opening;
-        const end = op && op.start < found.recapEnd ? op.start : found.recapEnd;
-        const gap = op ? op.start - end : Infinity;
-        if (end >= 8) ts.recap = { start: 0, end, source: 'audio', mergesIntoOp: gap >= 0 && gap <= 3.5 };
-      }
-      const im = ts.intermissions?.[0];
-      if (found.replay && im && !im.recapEnd && Math.abs(im.start - found.replay.start) < 2) {
-        im.recapEnd = found.replay.recapEnd;
-      }
+    if (found.replay && ts.intermissions?.[0] && !ts.intermissions[0].recapEnd && Math.abs(ts.intermissions[0].start - found.replay.start) < 2) {
+      ts.intermissions[0].recapEnd = found.replay.recapEnd;
     }
-    if (found.segs.length || found.recapEnd || found.replay) postToHost('TIMESTAMPS_REFINED', { timestamps: ts });
+    refresh();
+    if (found.segs.length || found.replay) toHost('TIMESTAMPS_REFINED', { timestamps: ts });
   }
 
-  // Deux bases qui se contredisent et une oreille qui n'a rien reconnu à cet endroit : on ne saute pas
-  function openingDoubtful(ts) {
-    return Boolean(
-      ts.meta?.opConflictCandidates?.length &&
-      ts.opening.source !== 'audio' &&
-      state.audioKinds.includes('op') &&
-      heardUntil >= ts.opening.start + 9
-    );
-  }
+  // --- épisode préchargé : muet, placé après ce qui serait sauté, puis en pause jusqu'à son tour
 
-  function triggerNextEpisode(reason) {
-    if (guards.nextEpisodeTriggered || isPreloadFrame) return;
-    guards.nextEpisodeTriggered = true;
-    clearPromptIfActive();
-    postToHost('REQUEST_NEXT_EPISODE', { reason });
-  }
-
-  function executeSeek(targetSec, kind, label, prevTime, extra = {}) {
-    clearPromptIfActive();
-    postToMain('SEEK', { time: targetSec, keepPlaying: true });
-    postToHost('SKIP_EXECUTED', {
-      kind,
-      label,
-      from: Math.round(prevTime * 100) / 100,
-      to: Math.round(targetSec * 100) / 100,
-      ...extra
-    });
-  }
-
-  // --- Preload Mode Lifecycle ---
-  let preloadSeekDone = false;
-  let preloadSeekAt = 0;
-  let preloadSeekRetried = false;
-  let preloadPostSkipPrefetched = false;
-  let preloadAbortTimer = null;
-
-  function drivePreloadMode() {
-    if (!isPreloadFrame || !videoEl || guards.preloadReadySent) return;
-
-    if (document.getElementById('resume-overlay')) {
-      postToMain('DISMISS_RESUME_PROMPT', {});
-    }
-
-    if (!videoEl.muted || videoEl.volume !== 0) {
-      videoEl.muted = true;
-      videoEl.volume = 0;
-      postToMain('SET_VOLUME', { volume: 0, muted: true });
-    }
-
-    const targetStart = Math.max(0, Number(state.preloadTargetStart) || 0);
-    const postOpTarget = Math.max(0, Number(state.preloadPostOpTarget) || 0);
-
-    // Immediately warm HTTP cache right at the post-skip landing point so the skip has ZERO loading time!
-    if (!preloadPostSkipPrefetched && state.settings?.preloadPostOpening) {
-      if (targetStart > 2) {
-        preloadPostSkipPrefetched = true;
-        postToMain('PREFETCH_HLS_AT', { time: targetStart, count: 2 });
-      } else if (postOpTarget > 5) {
-        preloadPostSkipPrefetched = true;
-        postToMain('PREFETCH_HLS_AT', { time: postOpTarget, count: 2 });
-      }
-    }
-
-    if (videoEl.readyState < 2 && videoEl.paused) {
-      postToMain('PLAY', {});
-    }
-
-    // Wait until site intro is dismissed & metadata is ready so JWPlayer honors the seek!
-    if (videoEl.readyState >= 1 && !siteIntroActive && targetStart > 2) {
-      if (!preloadSeekDone) {
-        preloadSeekDone = true;
-        preloadSeekAt = performance.now();
-        postToMain('SEEK', { time: targetStart, keepPlaying: true });
-        return;
-      }
-      if (!preloadSeekRetried && performance.now() - preloadSeekAt > 1800 && videoEl.currentTime < targetStart - 12) {
-        preloadSeekRetried = true;
-        postToMain('SEEK', { time: targetStart, keepPlaying: true });
-        return;
-      }
-    }
-
-    let bufferedAhead = 0;
-    try {
-      const ct = videoEl.currentTime;
-      for (let i = 0; i < videoEl.buffered.length; i++) {
-        const s = videoEl.buffered.start(i);
-        const e = videoEl.buffered.end(i);
-        if (ct >= s - 1 && ct <= e + 0.5) {
-          bufferedAhead = Math.max(bufferedAhead, e - ct);
-        }
-      }
-    } catch {}
-
-    const atTarget = targetStart <= 2 || Math.abs(videoEl.currentTime - targetStart) < 5;
-    if (videoEl.readyState >= 3 && bufferedAhead >= 6 && atTarget) {
-      postToMain('PAUSE', {});
-      videoEl.pause();
-      guards.preloadReadySent = true;
-      if (preloadAbortTimer) {
-        clearTimeout(preloadAbortTimer);
-        preloadAbortTimer = null;
-      }
-      postToHost('PRELOAD_READY', {
-        duration: Number.isFinite(videoEl.duration) ? videoEl.duration : null,
-        bufferedAhead: Math.round(bufferedAhead * 10) / 10,
-        startSec: Math.round(videoEl.currentTime * 10) / 10
-      });
-    }
-  }
-
-  function startPreloadSafetyTimeout() {
-    if (!isPreloadFrame || preloadAbortTimer) return;
-    preloadAbortTimer = setTimeout(() => {
-      if (!isPreloadFrame || guards.preloadReadySent) return;
-      if (videoEl) {
-        postToMain('PAUSE', {});
-        videoEl.pause();
-      }
-      guards.preloadReadySent = true;
-      postToHost('PRELOAD_READY', {
-        duration: videoEl && Number.isFinite(videoEl.duration) ? videoEl.duration : null,
-        bufferedAhead: 0,
-        fallbackTimeout: true
-      });
-    }, 18000);
-  }
-
-  // --- Core Active Playback State Machine ---
-  function onTimeUpdate() {
-    if (!videoEl) return;
-    if (isPreloadFrame) {
-      drivePreloadMode();
-      return;
-    }
-
+  const warm = { seekAt: 0, playAt: 0, tries: 0, held: 0, played: false, fetched: false, ready: false, timer: null };
+  const startPoint = () => Math.max(0, Number(state.preloadTargetStart) || 0);
+  function drivePreload() {
+    if (!preloading || !configured || !video) return;
+    const target = startPoint();
     const now = performance.now();
-    const tQuick = videoEl.currentTime;
-    const edNear = state.timestamps?.ending && Math.abs(tQuick - state.timestamps.ending.start) <= 2.5;
-    if (!edNear && now - lastTickTs < 200) return;
-    lastTickTs = now;
-
-    const settings = state.settings;
-    if (!settings || !settings.enabled) return;
-
-    const t = videoEl.currentTime;
-    const dur = videoEl.duration;
-    if (!Number.isFinite(t) || !Number.isFinite(dur) || dur < 120) return;
-
-    if (Math.abs(dur - durationReported) > 2) {
-      durationReported = dur;
-      postToHost('VIDEO_METADATA', { duration: dur });
+    if (warm.ready) {
+      if (video.seeking || Math.abs(video.currentTime - target) < 3) return;
+      Object.assign(warm, { ready: false, held: 0 });
     }
-
-    // Auto-dismiss Vidmoly's "#resume-overlay" on auto-transitioned episodes so a stale saved position never interferes
-    if (autoDismissResumeUntil > now && document.getElementById('resume-overlay')) {
-      postToMain('DISMISS_RESUME_PROMPT', {});
+    if (document.getElementById('resume-overlay')) toMain('DISMISS_RESUME_PROMPT', {});
+    if (!video.muted || video.volume !== 0) {
+      video.muted = true;
+      video.volume = 0;
+      toMain('SET_VOLUME', { volume: 0, muted: true });
     }
-
-    // Never seek while Vidmoly's site intro overlay is active or before decoder has frames ready!
-    if (siteIntroActive || videoEl.readyState < 2) return;
-
-    // Respect manual backward scrub: if user explicitly dragged back into a skipped segment, don't force-skip again
-    const prevT = lastObservedTime;
-    lastObservedTime = t;
-    if (state.timestamps && prevT - t > 4) {
-      const tsCheck = state.timestamps;
-      if (tsCheck.opening && prevT >= tsCheck.opening.end - 5 && t >= tsCheck.opening.start - 2 && t < tsCheck.opening.end - 2) {
-        guards.opUndone = true;
-      }
-      if (tsCheck.recap && prevT >= tsCheck.recap.end - 5 && t >= tsCheck.recap.start && t < tsCheck.recap.end - 2) {
-        guards.recapUndone = true;
-      }
-      if (tsCheck.postOpRecap && prevT >= tsCheck.postOpRecap.end - 5 && t >= tsCheck.postOpRecap.start - 2 && t < tsCheck.postOpRecap.end - 2) {
-        guards.postOpRecapUndone = true;
-      }
-      if (tsCheck.ending && prevT >= tsCheck.ending.end - 5 && t >= tsCheck.ending.start - 2 && t < tsCheck.ending.end - 2) {
-        guards.edUndone = true;
-      }
-      if (Array.isArray(tsCheck.intermissions)) {
-        tsCheck.intermissions.forEach((im, idx) => {
-          const imEnd = im.recapEnd && settings.skipRecap === 'auto' ? im.recapEnd : im.end;
-          if (prevT >= imEnd - 2 && t >= im.start - 2 && t < imEnd - 1) {
-            guards.intermissionUndone.add(idx);
-          }
-        });
-      }
+    if (!warm.fetched && state.settings?.preloadPostOpening) {
+      warm.fetched = true;
+      for (const time of [target, Number(state.preloadPostOpTarget) || 0]) if (time > 2) toMain('PREFETCH_HLS_AT', { time });
     }
-
-    const ts = state.timestamps;
-    if (!ts) {
-      if (
-        settings.preloadNextEpisode &&
-        state.hasNextEpisode &&
-        !guards.nextPreloadRequested &&
-        !videoEl.paused &&
-        !document.hidden &&
-        t >= dur - Math.max(settings.preloadLeadSeconds, 45) - 60
-      ) {
-        guards.nextPreloadRequested = true;
-        postToHost('TRIGGER_PRELOAD_NEXT', { reason: 'no_timestamps_fallback' });
+    // Une autre extension (reprise des vidéos) peut mettre celle-ci à la position de l'épisode en cours, et y
+    // tenir jusqu'à quelques secondes après le début de la lecture : on lit donc un instant, sans son, et on insiste.
+    const away = video.currentTime < target - 2 || video.currentTime > target + 8;
+    if ((away || !warm.played) && video.paused && now - warm.playAt > 1200) {
+      warm.playAt = now;
+      toMain('PLAY', {});
+    }
+    if (away) {
+      warm.held = 0;
+      if (video.readyState >= 1 && !video.seeking && !siteIntro && warm.tries < 12 && now - warm.seekAt > 1500) {
+        if (warm.tries) log('preparation_deplacee', { position: video.currentTime, attendu: target }, 'alerte');
+        warm.seekAt = now;
+        warm.tries++;
+        toMain('SEEK', { time: target, keepPlaying: true, direct: warm.tries > 1 });
       }
       return;
     }
-
-    // Compute the true post-OP canon target (extends past postOpRecap when skipRecap is auto!)
-    const mergePostOpRecap = Boolean(ts.postOpRecap && settings.skipRecap === 'auto');
-    const opSkipTarget = ts.opening
-      ? (mergePostOpRecap ? ts.postOpRecap.end + 0.1 : ts.opening.end + (settings.openingEndMargin || 0.15))
-      : null;
-
-    // 1. Trigger Post-OP Native HTTP Cache Prefetch right from episode start (if OP <= 3min) or 45s before late OP!
-    // Wait until any DB OP conflict audio verification settles so we prefetch the true post-OP without contending for CDN bandwidth.
-    const opPrefetchFrom = ts.opening && ts.opening.start <= 180 ? 0 : Math.max(0, (ts.opening?.start || 0) - 45);
-    if (
-      settings.preloadPostOpening &&
-      ts.opening &&
-      !guards.postOpPrefetched &&
-      !guards.opSkipped &&
-      t >= opPrefetchFrom &&
-      t < ts.opening.start + 3
-    ) {
-      guards.postOpPrefetched = true;
-      postToMain('PREFETCH_HLS_AT', {
-        time: opSkipTarget,
-        count: 2
-      });
+    warm.held ||= now;
+    if (!warm.played || video.seeking) return;
+    // En pause la réserve continue de se remplir, et la position ne glisse plus
+    if (!video.paused) video.pause();
+    const ahead = bufferedEnd() - video.currentTime;
+    if (video.readyState >= 3 && ahead >= 6 && (warm.tries < 2 || now - warm.held > 2000)) readyToSwap({ bufferedAhead: round(ahead) });
+  }
+  function readyToSwap(detail) {
+    warm.ready = true;
+    clearTimeout(warm.timer);
+    toMain('PAUSE', {});
+    if (video) {
+      video.pause();
+      if (Math.abs(video.currentTime - startPoint()) > 0.4) video.currentTime = startPoint();
     }
+    log('suite_prete', { reserve: detail.bufferedAhead, essais: warm.tries, delai_depasse: Boolean(detail.fallbackTimeout) });
+    toHost('PRELOAD_READY', { duration: Number.isFinite(video?.duration) ? video.duration : null, startSec: startPoint(), ...detail });
+  }
+  function startPreloadClock() {
+    if (!preloading || warm.timer) return;
+    warm.timer = later(() => { if (preloading && !warm.ready) readyToSwap({ bufferedAhead: 0, fallbackTimeout: true }); }, 25000);
+    const beat = every(() => (preloading ? drivePreload() : clearInterval(beat)), 700);
+  }
 
-    if (
-      settings.preloadPostOpening &&
-      ts.recap &&
-      !guards.postRecapPrefetched &&
-      !guards.recapSkipped &&
-      t <= ts.recap.start + 8
-    ) {
-      const mergeOp = Boolean(ts.recap.mergesIntoOp && settings.skipOpening === 'auto' && ts.opening);
-      const target = mergeOp ? opSkipTarget : ts.recap.end;
-      guards.postRecapPrefetched = true;
-      if (mergeOp) guards.postOpPrefetched = true;
-      postToMain('PREFETCH_HLS_AT', { time: target, count: 2 });
-    }
+  // --- branchements sur la vidéo
 
-    // 2. Trigger Next-Episode Preloader (~preloadLeadSeconds before ED start, only while playing & visible)
-    const leadSec = Math.max(15, Math.min(120, Number(settings.preloadLeadSeconds) || 45));
-    const preloadAnchor = ts.ending ? ts.ending.start : dur - 95;
-    if (
-      settings.preloadNextEpisode &&
-      state.hasNextEpisode &&
-      !guards.nextPreloadRequested &&
-      !videoEl.paused &&
-      !document.hidden &&
-      t >= Math.max(0, preloadAnchor - leadSec) &&
-      t < preloadAnchor - 2
-    ) {
-      guards.nextPreloadRequested = true;
-      postToHost('TRIGGER_PRELOAD_NEXT', { anchorSec: preloadAnchor });
-    }
-
-    // Avoid firing auto-skips while video is paused at t=0 before user hits Play
-    if (videoEl.paused && t < 1.5) return;
-
-    // 3. Start Recap Skip (merges seamlessly with Opening + Post-OP Recap when contiguous!)
-    if (ts.recap && settings.skipRecap !== 'off' && !guards.recapSkipped && !guards.recapUndone) {
-      if (t >= ts.recap.start && t < ts.recap.end - 2.0) {
-        const mergeOp = Boolean(ts.recap.mergesIntoOp && settings.skipOpening === 'auto' && ts.opening);
-        const target = mergeOp ? opSkipTarget : ts.recap.end;
-        const label = mergeOp
-          ? (mergePostOpRecap ? 'Résumé + Opening + Résumé passés' : 'Résumé + Opening passés')
-          : 'Résumé passé';
-
-        if (settings.skipRecap === 'auto') {
-          guards.recapSkipped = true;
-          if (mergeOp) {
-            guards.opSkipped = true;
-            if (mergePostOpRecap) guards.postOpRecapSkipped = true;
-          }
-          executeSeek(target, 'recap', label, t);
-          return;
-        } else if (guards.activePromptKind !== 'recap') {
-          guards.activePromptKind = 'recap';
-          postToHost('SHOW_SKIP_PROMPT', {
-            kind: 'recap',
-            label: mergeOp ? 'Passer résumé + opening' : 'Passer le résumé',
-            targetSec: target
-          });
-        }
-      } else if (guards.activePromptKind === 'recap' && t >= ts.recap.end - 1) {
-        clearPromptIfActive();
-      }
-    }
-
-    // 4. Opening (OP) Skip (extends past postOpRecap in 1 jump when skipRecap is auto!)
-    if (ts.opening && settings.skipOpening !== 'off' && !guards.opSkipped && !guards.opUndone && !openingDoubtful(ts)) {
-      const opStart = Math.max(0, ts.opening.start - (settings.openingStartMargin || 0.15));
-      if (t >= opStart && t < ts.opening.end - 2.5) {
-        const target = opSkipTarget;
-        const label = mergePostOpRecap ? 'Opening + Résumé passés' : 'Opening passé';
-        if (settings.skipOpening === 'auto') {
-          guards.opSkipped = true;
-          if (mergePostOpRecap) guards.postOpRecapSkipped = true;
-          executeSeek(target, 'opening', label, t);
-          return;
-        } else if (guards.activePromptKind !== 'opening') {
-          guards.activePromptKind = 'opening';
-          postToHost('SHOW_SKIP_PROMPT', {
-            kind: 'opening',
-            label: mergePostOpRecap ? "Passer l'opening + résumé" : "Passer l'opening",
-            targetSec: target
-          });
-        }
-      } else if (guards.activePromptKind === 'opening' && (t < opStart - 2 || t >= ts.opening.end - 1)) {
-        clearPromptIfActive();
-      }
-    }
-
-    // 4b. Standalone Post-Opening Recap Skip (when user watched OP manually or entered directly after OP)
-    if (ts.postOpRecap && settings.skipRecap !== 'off' && !guards.postOpRecapSkipped && !guards.postOpRecapUndone) {
-      if (t >= ts.postOpRecap.start - 0.2 && t < ts.postOpRecap.end - 2.0) {
-        const target = ts.postOpRecap.end + 0.1;
-        if (settings.skipRecap === 'auto') {
-          guards.postOpRecapSkipped = true;
-          executeSeek(target, 'post-op-recap', 'Résumé post-opening passé', t);
-          return;
-        } else if (guards.activePromptKind !== 'post-op-recap') {
-          guards.activePromptKind = 'post-op-recap';
-          postToHost('SHOW_SKIP_PROMPT', {
-            kind: 'post-op-recap',
-            label: 'Passer le résumé',
-            targetSec: target
-          });
-        }
-      } else if (guards.activePromptKind === 'post-op-recap' && t >= ts.postOpRecap.end - 1) {
-        clearPromptIfActive();
-      }
-    }
-
-    // 5. Mid-Episode Intermission / Eyecatch Skip (+ Post-Interlude Recap merge)
-    if (Array.isArray(ts.intermissions) && ts.intermissions.length > 0 && settings.skipIntermission !== 'off') {
-      let inAnyIntermission = false;
-      for (let i = 0; i < ts.intermissions.length; i++) {
-        const im = ts.intermissions[i];
-        if (guards.intermissionSkipped.has(i) || guards.intermissionUndone.has(i)) continue;
-
-        const mergeInterRecap = Boolean(im.recapEnd && settings.skipRecap === 'auto');
-        const effectiveEnd = mergeInterRecap ? im.recapEnd : im.end;
-
-        if (t >= Math.max(0, im.start - 20) && t < im.start - 2 && !videoEl.paused) {
-          if (settings.preloadPostOpening && !guards.intermissionPrefetched.has(i)) {
-            guards.intermissionPrefetched.add(i);
-            postToMain('PREFETCH_HLS_AT', { time: effectiveEnd + 0.1, count: 2 });
-          }
-        }
-
-        if (t >= im.start - 0.15 && t < effectiveEnd - 1.2) {
-          inAnyIntermission = true;
-          const target = effectiveEnd + 0.1;
-          const label = mergeInterRecap ? 'Intermission + Résumé passés' : 'Intermission passée';
-          if (settings.skipIntermission === 'auto') {
-            guards.intermissionSkipped.add(i);
-            executeSeek(target, 'intermission', label, t, { intermissionIndex: i });
-            return;
-          } else if (guards.activePromptKind !== `intermission-${i}`) {
-            guards.activePromptKind = `intermission-${i}`;
-            postToHost('SHOW_SKIP_PROMPT', {
-              kind: 'intermission',
-              intermissionIndex: i,
-              label: mergeInterRecap ? "Passer l'intermission + résumé" : "Passer l'intermission",
-              targetSec: target
-            });
-          }
-          break;
-        }
-      }
-      if (!inAnyIntermission && String(guards.activePromptKind || '').startsWith('intermission-')) {
-        clearPromptIfActive();
-      }
-    }
-
-    // Safety guard: never fire Ending or Post-Credits jumps during the first 4s after an auto-transition!
-    const episodeSettled = now >= endingGuardUntil;
-
-    // 6. Ending (ED) & Post-Credits Scene Protection
-    if (episodeSettled && ts.ending && settings.skipEnding !== 'off' && !guards.edHandled && !guards.edUndone) {
-      const edStart = Math.max(0, ts.ending.start - Math.max(0.4, settings.endingStartMargin || 0.4));
-      if (t >= edStart && t < ts.ending.end - 2.5) {
-        const hasPostCredits = Boolean(ts.postCredits && settings.protectPostCredits);
-        const canAdvance = Boolean(settings.autoNextEpisode && (state.hasNextEpisode || state.hasNextSeason));
-
-        if (hasPostCredits) {
-          const target = ts.postCredits.start;
-          if (settings.skipEnding === 'auto') {
-            guards.edHandled = true;
-                    executeSeek(target, 'ending-postcredits', 'Ending passé · Scène post-générique', t);
-            return;
-          } else if (guards.activePromptKind !== 'ending') {
-            guards.activePromptKind = 'ending';
-            postToHost('SHOW_SKIP_PROMPT', {
-              kind: 'ending-postcredits',
-              label: "Passer l'ending (scène post-générique)",
-              targetSec: target
-            });
-          }
-        } else {
-          if (settings.skipEnding === 'auto') {
-            guards.edHandled = true;
-            if (canAdvance) {
-              triggerNextEpisode('ending_start');
-              return;
-            } else {
-              executeSeek(Math.min(dur - 0.5, ts.ending.end), 'ending', 'Ending passé', t);
-              return;
-            }
-          } else if (guards.activePromptKind !== 'ending') {
-            guards.activePromptKind = 'ending';
-            postToHost('SHOW_SKIP_PROMPT', {
-              kind: 'ending-next',
-              label: canAdvance ? 'Épisode suivant' : "Passer l'ending",
-              targetSec: canAdvance ? null : ts.ending.end,
-              advanceNext: canAdvance
-            });
-          }
-        }
-      } else if (guards.activePromptKind === 'ending' && (t < edStart - 2 || t >= ts.ending.end - 1)) {
-        clearPromptIfActive();
-      }
-    }
-
-    // 7. Next-Episode Preview ("Prochain épisode") Skip & Post-Credits Scene Finished -> Launch Next Episode
-    if (
-      episodeSettled &&
-      !guards.postCreditsNextTriggered &&
-      settings.autoNextEpisode &&
-      settings.skipEnding !== 'off' &&
-      (state.hasNextEpisode || state.hasNextSeason)
-    ) {
-      const hasUsablePreview = Boolean(
-        ts.preview &&
-        Number.isFinite(ts.preview.start) &&
-        (!ts.preview.estimated || state.hasNextEpisode)
-      );
-      if (hasUsablePreview && t >= ts.preview.start - 0.2) {
-        guards.postCreditsNextTriggered = true;
-        triggerNextEpisode('preview_start');
+  function attach(v) {
+    video = v;
+    let waitingSince = 0;
+    const metadata = () => {
+      flushAudio();
+      if (preloading) {
+        drivePreload();
+        startPreloadClock();
         return;
       }
-      if (ts.postCredits) {
-        if (ts.postCredits.explicit && Number.isFinite(ts.postCredits.end) && ts.postCredits.end > ts.postCredits.start + 3) {
-          if (t >= ts.postCredits.end) {
-            guards.postCreditsNextTriggered = true;
-            triggerNextEpisode('post_credits_finished');
-            return;
-          }
-        } else if (!ts.postCredits.explicit && !hasUsablePreview && t >= ts.postCredits.start + 4 && dur - t <= 1.2) {
-          guards.postCreditsNextTriggered = true;
-          triggerNextEpisode('post_credits_heuristic_end');
-          return;
-        }
+      applyPrefs();
+      if (v.duration > 120) {
+        durationTold = v.duration;
+        toHost('VIDEO_METADATA', { duration: v.duration });
       }
-    }
-  }
-
-  function attachVideo(v) {
-    videoEl = v;
-    if (mo) mo.disconnect();
-
-    listen(v, 'loadedmetadata', () => {
-      flushAudio();
-      if (isPreloadFrame) {
-        drivePreloadMode();
-        startPreloadSafetyTimeout();
-      } else {
-        applySavedPlayerPrefs();
-        if (Number.isFinite(v.duration) && v.duration > 120) {
-          durationReported = v.duration;
-          postToHost('VIDEO_METADATA', { duration: v.duration });
-        }
-      }
+    };
+    listen(v, 'loadedmetadata', metadata);
+    listen(v, 'canplay', () => (preloading ? drivePreload() : applyPrefs()));
+    listen(v, 'progress', () => { if (preloading) drivePreload(); });
+    listen(v, 'timeupdate', () => (preloading ? drivePreload() : tick()));
+    listen(v, 'seeking', () => {
+      if (preloading) return drivePreload();
+      const to = v.currentTime;
+      if (own && Math.abs(to - own.to) < 2 && performance.now() < own.until) return;
+      if (undoneByOther(to)) return;
+      // Reprise au chargement, ou petit recalage du lecteur : ce n'est pas un geste
+      if (progress < 1 || Math.abs(to - steady) < 1.5) return;
+      own = null;
+      skipper.userSeek(steady, to);
+      steady = to;
+      previousTick = null;
     });
-
-    listen(v, 'canplay', () => {
-      if (isPreloadFrame) drivePreloadMode();
-      else {
-        applySavedPlayerPrefs();
-      }
+    listen(v, 'waiting', () => {
+      waitingSince ||= performance.now();
+      if (!preloading) watchBuffer(true);
     });
-
-    listen(v, 'progress', () => {
-      if (isPreloadFrame) drivePreloadMode();
+    listen(v, 'playing', () => {
+      warm.played = true;
+      const ms = waitingSince ? Math.round(performance.now() - waitingSince) : 0;
+      waitingSince = 0;
+      if (ms > 400 && !preloading) log('attente', { ms });
     });
-
-    listen(v, 'timeupdate', onTimeUpdate);
-
-    listen(v, 'ended', () => {
-      if (isPreloadFrame) return;
-        if (state.settings?.enabled && state.settings?.autoNextEpisode && (state.hasNextEpisode || state.hasNextSeason)) {
-        triggerNextEpisode('video_ended');
-      }
-    });
-
-    listen(v, 'volumechange', () => {
-      if (isPreloadFrame || applyingSavedVolume || siteIntroActive) return;
-      postToHost('VOLUME_CHANGED', {
-        volume: Math.round(v.volume * 1000) / 1000,
-        muted: Boolean(v.muted)
-      });
-    });
-
+    listen(v, 'pause', () => { if (!preloading) log('pause'); });
     listen(v, 'play', () => {
-      if (!isPreloadFrame) {
-        applySavedPlayerPrefs();
-      }
+      if (preloading) return;
+      log('lecture');
+      applyPrefs();
     });
-
-    if (v.readyState >= 1) {
-      if (isPreloadFrame) {
-        drivePreloadMode();
-        startPreloadSafetyTimeout();
-      } else {
-        applySavedPlayerPrefs();
-        if (Number.isFinite(v.duration) && v.duration > 120) {
-          durationReported = v.duration;
-          postToHost('VIDEO_METADATA', { duration: v.duration });
-        }
-      }
-    }
+    listen(v, 'error', () => log('erreur_video', { code: v.error?.code, texte: String(v.error?.message || '').slice(0, 120) }, 'erreur'));
+    listen(v, 'ended', () => {
+      if (!preloading && state.settings?.enabled && canAdvance()) nextEpisode('fin');
+    });
+    listen(v, 'volumechange', () => {
+      if (preloading || settingVolume || siteIntro) return;
+      toHost('VOLUME_CHANGED', { volume: Math.round(v.volume * 1000) / 1000, muted: Boolean(v.muted) });
+    });
+    if (v.readyState >= 1) metadata();
+  }
+  function findVideo() {
+    const v = document.querySelector('video');
+    if (v && v !== video) attach(v);
   }
 
-  // Relay throttled mouse movement to host so corner fullscreen button hides automatically on idle
-  let lastMouseRelayTs = 0;
-  listen(document, 'mousemove',
-    () => {
-      if (isPreloadFrame) return;
-      const now = performance.now();
-      if (now - lastMouseRelayTs < 350) return;
-      lastMouseRelayTs = now;
-      postToHost('USER_MOUSE_ACTIVE', {});
-    },
-    { passive: true }
-  );
+  let mouseTold = 0;
+  listen(document, 'mousemove', () => {
+    if (preloading || performance.now() - mouseTold < 350) return;
+    mouseTold = performance.now();
+    toHost('USER_MOUSE_ACTIVE', {});
+  }, { passive: true });
 
-  // Listen to MAIN-world player events
+  // --- messages de player-main.js
+
   listen(window, 'message', (ev) => {
-    if (ev.source !== window || !ev.data || ev.data.channel !== MAIN_CH || ev.data.dir !== 'from-main') {
-      return;
-    }
+    if (ev.source !== window || ev.data?.channel !== MAIN_CH || ev.data.dir !== 'from-main') return;
     const { event, payload } = ev.data;
-    switch (event) {
-      case 'QUALITY_INFO': {
-        if (!isPreloadFrame && state.settings?.preserveQuality && state.playerPrefs?.qualityHeight && !qualityApplied) {
-          postToMain('SET_QUALITY', { height: state.playerPrefs.qualityHeight });
-          qualityApplied = true;
-        }
-        postToHost('QUALITY_INFO', payload);
-        break;
-      }
-      case 'QUALITY_USER_CHANGED': {
-        if (!isPreloadFrame && payload?.height) postToHost('QUALITY_CHANGED', payload);
-        break;
-      }
-      case 'REQUEST_HOST_FULLSCREEN': {
-        if (!isPreloadFrame) postToHost('REQUEST_HOST_FULLSCREEN', payload);
-        break;
-      }
-      case 'SITE_INTRO_STATE': {
-        siteIntroActive = Boolean(payload?.active);
-        if (!siteIntroActive && isPreloadFrame) {
-          drivePreloadMode();
-        }
-        break;
-      }
-      case 'SITE_INTRO_SKIPPED': {
-        postToHost('SITE_INTRO_SKIPPED', payload);
-        break;
-      }
-      case 'AUDIO_WORDS': {
-        pendingAudio.push(payload);
-        flushAudio();
-        break;
-      }
-      case 'PREFETCH_RESULT': {
-        postToHost(event, payload);
-        break;
-      }
-      case 'HLS_PLAYLIST_READY': {
-        postToHost(event, payload);
-        break;
-      }
-      default:
-        break;
-    }
+    if (event === 'AUDIO_WORDS') {
+      pendingAudio.push(payload);
+      flushAudio();
+    } else if (event === 'SITE_INTRO_STATE') {
+      siteIntro = Boolean(payload?.active);
+      if (!siteIntro && preloading) drivePreload();
+    } else if (event === 'QUALITY_INFO') {
+      if (!preloading) applyQuality();
+    } else if (event === 'QUALITY_USER_CHANGED') {
+      if (!preloading && payload?.height) toHost('QUALITY_CHANGED', payload);
+    } else if (event === 'REQUEST_HOST_FULLSCREEN') {
+      if (!preloading) toHost('REQUEST_HOST_FULLSCREEN', payload);
+    } else if (event === 'PREFETCH_RESULT') log('arrivee_au_chaud', payload);
+    else if (event === 'NOTE') log(payload.type, payload.detail);
   });
 
-  // Listen to commands from parent host-controller.js
+  // --- ordres de la page
+
+  function configureMain(extra = {}) {
+    toMain('SET_FS_CONFIG', {
+      preserveFullscreen: Boolean(state.settings?.preserveFullscreen), skipSiteIntro: state.settings?.skipSiteIntro !== false, ...extra
+    });
+  }
+  function take(payload) {
+    for (const k of ['settings', 'descriptor', 'playerPrefs', 'audioKinds']) if (payload?.[k]) state[k] = payload[k];
+    if (payload?.timestamps !== undefined) state.timestamps = payload.timestamps;
+    if ('hasNextEpisode' in (payload || {})) state.hasNextEpisode = Boolean(payload.hasNextEpisode);
+    if ('hasNextSeason' in (payload || {})) state.hasNextSeason = Boolean(payload.hasNextSeason);
+  }
+  const forgetResume = () => {
+    dismissResumeUntil = performance.now() + 8000;
+    if (document.getElementById('resume-overlay')) toMain('DISMISS_RESUME_PROMPT', {});
+  };
+
+  const orders = {
+    INIT_CONFIG(p) {
+      newEpisode(typeof p?.episodeIndex === 'number' ? p.episodeIndex : null);
+      if (p?.autoTransitioned) forgetResume();
+      take(p);
+      if (typeof p?.preloadTargetStart === 'number') {
+        // Horaires affinés pendant le préchargement : on se replace
+        if (preloading && Math.abs(p.preloadTargetStart - state.preloadTargetStart) > 2) Object.assign(warm, { seekAt: 0, tries: 0, held: 0, fetched: false, ready: false });
+        state.preloadTargetStart = p.preloadTargetStart;
+        state.preloadPostOpTarget = p.preloadPostOpTarget || 0;
+      }
+      configureMain({ hostIsFullscreen: Boolean(p?.hostIsFullscreen) });
+      refresh();
+      findVideo();
+      if (preloading) {
+        drivePreload();
+        startPreloadClock();
+      } else applyPrefs();
+      flushAudio();
+    },
+    UPDATE_TIMESTAMPS(p) {
+      newEpisode(typeof p?.episodeIndex === 'number' ? p.episodeIndex : null);
+      take(p);
+      refresh();
+      flushAudio();
+    },
+    UPDATE_SETTINGS(p) {
+      take(p);
+      configureMain();
+      refresh();
+    },
+    HOST_FULLSCREEN_STATE(p) {
+      toMain('SET_FS_CONFIG', { hostIsFullscreen: Boolean(p?.active) });
+      if (p?.fallbackNative) toMain('FALLBACK_NATIVE_FULLSCREEN', {});
+    },
+    ACTIVATE_PRELOADED(p) {
+      preloading = false;
+      window.name = '';
+      clearTimeout(warm.timer);
+      episodeIndex = typeof p?.episodeIndex === 'number' ? p.episodeIndex : episodeIndex;
+      durationTold = 0;
+      qualityApplied = false;
+      take(p);
+      if (typeof p?.preloadTargetStart === 'number') state.preloadTargetStart = p.preloadTargetStart;
+      startOver();
+      forgetResume();
+      configureMain({ hostIsFullscreen: Boolean(p?.hostIsFullscreen) });
+
+      const volume = typeof state.playerPrefs?.volume === 'number' ? state.playerPrefs.volume : 1;
+      const muted = Boolean(state.playerPrefs?.muted);
+      settingVolume = true;
+      toMain('SET_VOLUME', { volume, muted });
+      if (video) {
+        video.muted = muted;
+        video.volume = volume;
+      }
+      later(() => { settingVolume = false; }, 400);
+      applyQuality();
+
+      // Le lecteur a parfois sa propre reprise : on repart d'où l'épisode doit commencer
+      const start = startPoint();
+      const asked = performance.now();
+      own = { to: start, until: asked + 12000, again: -10 };
+      if (video && (video.currentTime > start + 3 || video.currentTime < start - 1.5)) {
+        log('mauvais_depart', { attendu: start }, 'alerte');
+        goTo(start);
+      }
+      toMain('PLAY', {});
+      video?.play().catch(() => {});
+      if (video) {
+        const seen = () => log('suite_affichee', { ms: Math.round(performance.now() - asked), prete: warm.ready });
+        video.requestVideoFrameCallback ? video.requestVideoFrameCallback(seen) : listen(video, 'playing', seen, { once: true });
+      }
+      toMain('HIDE_CONTROLS', {});
+      flushAudio();
+      toHost('ACTIVATED_OK', { currentTime: round(video?.currentTime), duration: video?.duration || null });
+    },
+    UNDO_SKIP(p) {
+      skipper.block(p?.ids || []);
+      log('annule_par_lui', { vers: p?.from });
+      if (Number.isFinite(p?.from)) goTo(Math.max(0, p.from));
+    },
+    MANUAL_SKIP(p) {
+      const asked = skipper.passages.find((x) => x.id === p?.id);
+      log('bouton_passer', { passage: asked?.kind });
+      if (asked?.kind === 'ending' && !asked.scene && canAdvance()) nextEpisode('bouton');
+      else if (asked && video) skipper.skipNow(asked.id, video.currentTime);
+    },
+    AUDIO_FOUND: (p) => applyAudio(p || {})
+  };
+
   listen(window, 'message', (ev) => {
-    if (ev.source !== window.top || !ev.data || ev.data.channel !== HOST_CH) return;
-    const { command, payload } = ev.data;
-
-    switch (command) {
-      case 'INIT_CONFIG': {
-        receivedInitConfig = true;
-        if (helloRetryTimer) {
-          clearInterval(helloRetryTimer);
-          helloRetryTimer = null;
-        }
-        const incomingEpIdx = typeof payload?.episodeIndex === 'number' ? payload.episodeIndex : null;
-        if (incomingEpIdx !== null && activeEpisodeIndex !== null && incomingEpIdx !== activeEpisodeIndex) {
-          guards = resetGuards();
-          lastObservedTime = 0;
-          forgetAudio();
-        }
-        if (incomingEpIdx !== null) activeEpisodeIndex = incomingEpIdx;
-        if (payload?.autoTransitioned) {
-          endingGuardUntil = performance.now() + 4000;
-          autoDismissResumeUntil = performance.now() + 8000;
-          if (document.getElementById('resume-overlay')) {
-            postToMain('DISMISS_RESUME_PROMPT', {});
-          }
-        }
-
-        state.settings = payload?.settings || state.settings;
-        state.timestamps = keepAudioRecap(payload?.timestamps ?? state.timestamps);
-        state.descriptor = payload?.descriptor ?? state.descriptor;
-        state.playerPrefs = payload?.playerPrefs ?? state.playerPrefs;
-        state.hasNextEpisode = Boolean(payload?.hasNextEpisode);
-        state.hasNextSeason = Boolean(payload?.hasNextSeason);
-        if (payload?.audioKinds) state.audioKinds = payload.audioKinds;
-        if (typeof payload?.preloadTargetStart === 'number') {
-          state.preloadTargetStart = payload.preloadTargetStart;
-        }
-        if (typeof payload?.preloadPostOpTarget === 'number') {
-          state.preloadPostOpTarget = payload.preloadPostOpTarget;
-        }
-
-        postToMain('SET_FS_CONFIG', {
-          preserveFullscreen: Boolean(state.settings?.preserveFullscreen),
-          hostIsFullscreen: Boolean(payload?.hostIsFullscreen),
-          skipSiteIntro: state.settings?.skipSiteIntro !== false
-        });
-
-        findVideo();
-        if (isPreloadFrame) {
-          drivePreloadMode();
-          startPreloadSafetyTimeout();
-        } else {
-          applySavedPlayerPrefs();
-        }
-        flushAudio();
-        break;
-      }
-
-      case 'UPDATE_TIMESTAMPS': {
-        receivedInitConfig = true;
-        if (helloRetryTimer) {
-          clearInterval(helloRetryTimer);
-          helloRetryTimer = null;
-        }
-        const incomingEpIdx = typeof payload?.episodeIndex === 'number' ? payload.episodeIndex : null;
-        if (incomingEpIdx !== null && activeEpisodeIndex !== null && incomingEpIdx !== activeEpisodeIndex) {
-          guards = resetGuards();
-          lastObservedTime = 0;
-          forgetAudio();
-        }
-        if (incomingEpIdx !== null) activeEpisodeIndex = incomingEpIdx;
-        if (payload?.descriptor) state.descriptor = payload.descriptor;
-        state.timestamps = payload?.timestamps ? keepAudioRecap(payload.timestamps) : null;
-        if (payload?.audioKinds) state.audioKinds = payload.audioKinds;
-        flushAudio();
-        break;
-      }
-
-      case 'UPDATE_SETTINGS': {
-        state.settings = payload?.settings || state.settings;
-        postToMain('SET_FS_CONFIG', {
-          preserveFullscreen: Boolean(state.settings?.preserveFullscreen),
-          skipSiteIntro: state.settings?.skipSiteIntro !== false
-        });
-        break;
-      }
-
-      case 'HOST_FULLSCREEN_STATE': {
-        postToMain('SET_FS_CONFIG', { hostIsFullscreen: Boolean(payload?.active) });
-        if (payload?.fallbackNative) postToMain('FALLBACK_NATIVE_FULLSCREEN', {});
-        break;
-      }
-
-      case 'ACTIVATE_PRELOADED': {
-        receivedInitConfig = true;
-        if (helloRetryTimer) {
-          clearInterval(helloRetryTimer);
-          helloRetryTimer = null;
-        }
-        isPreloadFrame = false;
-        window.name = '';
-        if (preloadAbortTimer) {
-          clearTimeout(preloadAbortTimer);
-          preloadAbortTimer = null;
-        }
-        guards = resetGuards();
-        lastObservedTime = 0;
-        durationReported = 0;
-        qualityApplied = false;
-        endingGuardUntil = performance.now() + 4000;
-        autoDismissResumeUntil = performance.now() + 8000;
-
-        if (typeof payload?.episodeIndex === 'number') activeEpisodeIndex = payload.episodeIndex;
-        if (typeof payload?.preloadTargetStart === 'number') state.preloadTargetStart = payload.preloadTargetStart;
-        if (payload?.settings) state.settings = payload.settings;
-        if (payload?.timestamps !== undefined) state.timestamps = payload.timestamps;
-        if (payload?.descriptor) state.descriptor = payload.descriptor;
-        if (payload?.playerPrefs) state.playerPrefs = payload.playerPrefs;
-        if (payload?.audioKinds) state.audioKinds = payload.audioKinds;
-        state.hasNextEpisode = Boolean(payload?.hasNextEpisode);
-        state.hasNextSeason = Boolean(payload?.hasNextSeason);
-
-        if (document.getElementById('resume-overlay')) {
-          postToMain('DISMISS_RESUME_PROMPT', {});
-        }
-
-        postToMain('SET_FS_CONFIG', {
-          preserveFullscreen: Boolean(state.settings?.preserveFullscreen),
-          hostIsFullscreen: Boolean(payload?.hostIsFullscreen),
-          skipSiteIntro: state.settings?.skipSiteIntro !== false
-        });
-
-        const vol = typeof state.playerPrefs?.volume === 'number' ? state.playerPrefs.volume : 1;
-        const muted = Boolean(state.playerPrefs?.muted);
-        applyingSavedVolume = true;
-        postToMain('SET_VOLUME', { volume: vol, muted });
-        if (videoEl) {
-          videoEl.muted = muted;
-          videoEl.volume = vol;
-        }
-        setTimeout(() => { applyingSavedVolume = false; }, 400);
-
-        if (state.settings?.preserveQuality && state.playerPrefs?.qualityHeight) {
-          postToMain('SET_QUALITY', { height: state.playerPrefs.qualityHeight });
-          qualityApplied = true;
-        }
-
-        // Sanity check: if preloaded video somehow landed far past expected start (e.g. near ending), snap back to targetStart!
-        const expectedStart = Math.max(0, Number(state.preloadTargetStart) || 0);
-        let ct = videoEl ? videoEl.currentTime : 0;
-        if (videoEl && ct > Math.max(300, expectedStart + 60)) {
-          postToMain('SEEK', { time: expectedStart, keepPlaying: true });
-          ct = expectedStart;
-        }
-
-        if (state.timestamps?.recap && ct >= state.timestamps.recap.end - 2 && ct <= state.timestamps.recap.end + 120) {
-          guards.recapSkipped = true;
-        }
-        if (state.timestamps?.opening && ct >= state.timestamps.opening.end - 2 && ct <= state.timestamps.opening.end + 120) {
-          guards.opSkipped = true;
-        }
-        if (state.timestamps?.postOpRecap && ct >= state.timestamps.postOpRecap.end - 2 && ct <= state.timestamps.postOpRecap.end + 120) {
-          guards.postOpRecapSkipped = true;
-        }
-
-        postToMain('PLAY', {});
-        if (videoEl) videoEl.play().catch(() => {});
-        flushAudio();
-
-        postToHost('ACTIVATED_OK', {
-          currentTime: videoEl ? Math.round(ct * 100) / 100 : 0,
-          duration: videoEl && Number.isFinite(videoEl.duration) ? videoEl.duration : null
-        });
-        break;
-      }
-
-      case 'UNDO_SKIP': {
-        const { kind, from, intermissionIndex } = payload || {};
-        if (kind === 'recap') guards.recapUndone = true;
-        if (kind === 'opening') guards.opUndone = true;
-        if (kind === 'post-op-recap') guards.postOpRecapUndone = true;
-        if (kind === 'ending' || kind === 'ending-postcredits') guards.edUndone = true;
-        if (kind === 'intermission' && Number.isInteger(intermissionIndex)) {
-          guards.intermissionUndone.add(intermissionIndex);
-        }
-        if (Number.isFinite(from)) {
-          postToMain('SEEK', { time: Math.max(0, from), keepPlaying: true });
-        }
-        break;
-      }
-
-      case 'MANUAL_SKIP': {
-        const { kind, targetSec, advanceNext, intermissionIndex } = payload || {};
-        if (advanceNext) {
-          guards.edHandled = true;
-          triggerNextEpisode('manual_button');
-        } else if (Number.isFinite(targetSec)) {
-          if (kind === 'recap') guards.recapSkipped = true;
-          if (kind === 'opening') guards.opSkipped = true;
-          if (kind === 'ending' || kind === 'ending-postcredits') guards.edHandled = true;
-          if (kind === 'intermission' && Number.isInteger(intermissionIndex)) {
-            guards.intermissionSkipped.add(intermissionIndex);
-          }
-          const prev = videoEl ? videoEl.currentTime : 0;
-          executeSeek(targetSec, kind || 'manual', 'Saut effectué', prev, { intermissionIndex });
-        }
-        break;
-      }
-
-      case 'AUDIO_FOUND': {
-        applyAudio(payload || {});
-        break;
-      }
-
-      default:
-        break;
-    }
+    if (ev.source !== window.top || ev.data?.channel !== HOST_CH) return;
+    if (['INIT_CONFIG', 'UPDATE_TIMESTAMPS', 'ACTIVATE_PRELOADED'].includes(ev.data.command)) configured = true;
+    orders[ev.data.command]?.(ev.data.payload);
   });
 
   listen(document, 'keydown', (e) => {
-    if (isPreloadFrame || e.ctrlKey || e.metaKey || e.altKey) return;
-    const tag = document.activeElement?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (preloading || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
     const k = e.key.toLowerCase();
     if (k === 'f' && state.settings?.preserveFullscreen) {
       e.preventDefault();
       e.stopPropagation();
-      postToHost('REQUEST_HOST_FULLSCREEN', { toggle: true });
-    } else if (k === 'u') {
-      postToHost('REQUEST_UNDO_KEY', {});
-    }
-  }, true);
+      toHost('REQUEST_HOST_FULLSCREEN', { toggle: true });
+    } else if (k === 'u') toHost('REQUEST_UNDO_KEY', {});
+  }, { capture: true });
 
   mo = new MutationObserver(() => {
-    if (!videoEl || !videoEl.isConnected) {
-      videoEl = null;
+    if (!video || !video.isConnected) {
+      video = null;
       findVideo();
     }
   });
   mo.observe(document.documentElement, { childList: true, subtree: true });
-
-  listen(window, 'pagehide', () => {
-    if (mo) mo.disconnect();
-    if (preloadAbortTimer) clearTimeout(preloadAbortTimer);
-    if (helloRetryTimer) clearInterval(helloRetryTimer);
-  });
+  listen(window, 'pagehide', () => mo.disconnect());
 
   findVideo();
-  postToHost('IFRAME_HELLO', { href: location.href });
-  // Retry IFRAME_HELLO briefly in case this iframe initialized slightly before host-controller.js registered its listener
-  let helloAttempts = 0;
-  helloRetryTimer = setInterval(() => {
-    if (receivedInitConfig || ++helloAttempts >= 12) {
-      clearInterval(helloRetryTimer);
-      helloRetryTimer = null;
-      return;
-    }
-    postToHost('IFRAME_HELLO', { href: location.href });
+  // La page peut ne pas écouter encore : on s'annonce jusqu'à sa réponse
+  toHost('IFRAME_HELLO', {});
+  let hellos = 0;
+  const hello = every(() => {
+    if (configured || ++hellos >= 12) clearInterval(hello);
+    else toHost('IFRAME_HELLO', {});
   }, 500);
 })();

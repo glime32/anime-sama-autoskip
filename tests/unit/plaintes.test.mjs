@@ -1,0 +1,148 @@
+// Chaque plainte qu'il a écrite, rejouée. Les horaires sont ceux des vrais épisodes, mesurés à l'image.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import '../../src/content/passages.js';
+
+const { buildPassages, createSkipper, labelOf } = globalThis.asPassages;
+const REGLAGES = { skipOpening: 'auto', skipEnding: 'auto', skipRecap: 'auto', skipIntermission: 'auto', protectPostCredits: true };
+const mesure = (ts) => ({ duration: 1430, intermissions: [], ...ts, meta: { analysed: true } });
+
+// Un lecteur de théâtre : il avance, obéit aux sauts (ou pas), et raconte
+function seance(ts, { obeit = () => true, reglages = REGLAGES, suite = true } = {}) {
+  let horloge = 0;
+  const s = { t: 0, faits: [], annonces: [], suivant: null, journal: [], affiche: null };
+  const skipper = createSkipper({
+    seek: (to, essai) => { if (obeit(essai)) s.t = to; },
+    landed: (x) => { s.faits.push([Math.round(x.from), Math.round(x.at)]); s.annonces.push(labelOf(x.passages)); },
+    next: (raison, t) => { s.suivant = { raison, t }; },
+    prompt: (p) => { s.affiche = p?.kind || null; },
+    log: (type, detail) => s.journal.push({ type, ...detail })
+  }, () => horloge);
+  skipper.reset(buildPassages(ts, reglages));
+  s.skipper = skipper;
+  s.lire = (jusque) => {
+    let tours = 0;
+    while (s.t < jusque && !s.suivant && tours++ < 20000) {
+      s.t += 0.25;
+      horloge += 250;
+      skipper.tick(s.t, { canAdvance: suite, duration: 1430, settled: s.t > 3 });
+    }
+    return s;
+  };
+  s.aller = (to) => { const de = s.t; s.t = to; skipper.userSeek(de, to); return s; };
+  return s;
+}
+
+const S2E9 = mesure({ recap: { start: 0, end: 26.5, mergesIntoOp: true }, opening: { start: 26.5, end: 117.1 }, postOpRecap: { start: 117.1, end: 185 }, intermissions: [{ start: 696.9, end: 704.9 }], ending: { start: 1310.5, end: 1400.3 }, preview: { start: 1400.3, end: 1430 } });
+
+test('20/12 « sa a skip que 1min30 alors qu il fallait plus » : opening et résumé qui suit en un saut', () => {
+  const s = seance(S2E9).lire(300);
+  assert.deepEqual(s.faits, [[0, 185]]);
+  assert.equal(s.annonces[0], 'Résumé et opening passés');
+});
+
+test('21/12 « sa a skip le resumé mais pas l op » : le résumé qui touche l opening emporte l opening', () => {
+  const s = seance(mesure({ recap: { start: 0, end: 41.9, mergesIntoOp: true }, opening: { start: 41.9, end: 132 } })).lire(200);
+  assert.deepEqual(s.faits, [[0, 132]]);
+});
+
+test('20/12 « ca commence par l opening mais sa a skip que 1min en disant resumé » : le bon nom, la bonne fin', () => {
+  const s = seance(mesure({ opening: { start: 0, end: 90 } })).lire(200);
+  assert.deepEqual(s.faits, [[0, 90]]);
+  assert.equal(s.annonces[0], 'Opening passé');
+});
+
+test('21/12 eyecatch : sauté, et la scène rejouée derrière aussi', () => {
+  const s = seance(mesure({ intermissions: [{ start: 613.8, end: 621.8, recapEnd: 635 }] })).lire(700);
+  assert.deepEqual(s.faits, [[614, 635]]);
+  assert.equal(s.annonces[0], 'Eyecatch et scène rejouée passés');
+});
+
+test('21/12 « CT LA FIN DE L EPISODE POURTANT SA A PAS SKIP » : ending, scène gardée, puis pas d aperçu', () => {
+  const s = seance(mesure({ ending: { start: 1260.9, end: 1351.2 }, postCredits: { start: 1351.2, end: 1400, explicit: true }, preview: { start: 1400, end: 1430 } }));
+  s.t = 1200;
+  s.lire(1430);
+  assert.deepEqual(s.faits, [[1261, 1351]]);
+  assert.equal(s.suivant.raison, 'preview');
+  assert.ok(Math.abs(s.suivant.t - 1400) < 0.5);
+});
+
+test('ending sans scène : épisode suivant dès la première seconde de l ending', () => {
+  const s = seance(S2E9);
+  s.t = 1290;
+  s.lire(1430);
+  assert.equal(s.suivant.raison, 'ending');
+  assert.ok(Math.abs(s.suivant.t - 1310.5) < 0.5);
+});
+
+test('23/12 « revenu en arriere par pas de 5sec, sa ma rejouté 1min » : son recul gagne, sur toute la suite', () => {
+  const s = seance(S2E9).lire(186);
+  s.aller(181).lire(182);
+  s.aller(116).lire(300);
+  assert.deepEqual(s.faits, [[0, 185]], 'un seul saut, le premier');
+  assert.ok(s.journal.some((j) => j.type === 'geste' && j.ne_saute_plus.includes('opening')));
+});
+
+test('23/12 recul de 5 en 5 depuis la fin de l opening jusqu avant son début : il se saute de nouveau', () => {
+  const s = seance(mesure({ opening: { start: 60, end: 150 } })).lire(151);
+  for (let t = 146; t > 50; t -= 5) s.aller(t);
+  s.lire(200);
+  assert.deepEqual(s.faits, [[60, 150], [60, 150]]);
+});
+
+test('s il a vraiment regardé l opening, il ne se saute plus, même après être revenu avant', () => {
+  const s = seance(mesure({ opening: { start: 60, end: 150 } })).lire(151);
+  s.aller(100).lire(110);
+  s.aller(50).lire(200);
+  assert.deepEqual(s.faits, [[60, 150]]);
+});
+
+test('23/12 « sa a dit ending passé mais sa ma mis la » : rien n est annoncé tant que la position n a pas bougé', () => {
+  const ts = mesure({ ending: { start: 1229.5, end: 1318.5 }, postCredits: { start: 1318.5, end: 1398, explicit: true }, preview: { start: 1398, end: 1430 } });
+  const sourd = seance(ts, { obeit: () => false });
+  sourd.t = 1220;
+  sourd.lire(1240);
+  assert.deepEqual(sourd.annonces, []);
+  assert.ok(sourd.journal.some((j) => j.type === 'saut_rate'));
+  assert.equal(sourd.affiche, 'ending');
+
+  const tetu = seance(ts, { obeit: (essai) => essai === 2 });
+  tetu.t = 1220;
+  tetu.lire(1330);
+  assert.equal(tetu.faits.length, 1);
+  assert.equal(tetu.faits[0][1], 1319);
+  assert.equal(tetu.annonces[0], 'Ending passé');
+});
+
+test('un saut ne dépasse jamais la fin mesurée, et s arrête avant une fin donnée par une base seule', () => {
+  const vrai = seance(mesure({ opening: { start: 24.9, end: 115 } })).lire(140);
+  assert.ok(vrai.journal.find((j) => j.type === 'saut_fait').vers <= 115);
+  const base = { duration: 1430, intermissions: [], opening: { start: 27.35, end: 117.55 }, meta: {} };
+  const s = seance(base).lire(140);
+  assert.ok(s.journal.find((j) => j.type === 'saut_fait').vers <= 116.1);
+});
+
+test('20/12 épisode suivant qui atterrit à 21:20 : une position de fin au chargement ne déclenche rien', () => {
+  const s = seance(mesure({ ending: { start: 1187.9, end: 1278.2 }, postCredits: { start: 1278.2, end: 1400, explicit: true }, preview: { start: 1400, end: 1430 } }));
+  s.skipper.tick(1280, { settled: false, canAdvance: true });
+  s.skipper.tick(1405, { settled: false, canAdvance: true });
+  assert.equal(s.suivant, null);
+  assert.deepEqual(s.faits, []);
+});
+
+test('mode « bouton » : rien ne saute seul, le bouton propose', () => {
+  const s = seance(mesure({ opening: { start: 60, end: 150 } }), { reglages: { ...REGLAGES, skipOpening: 'button' } }).lire(70);
+  assert.deepEqual(s.faits, []);
+  assert.equal(s.affiche, 'opening');
+  s.skipper.skipNow('opening:0', s.t);
+  s.lire(160);
+  assert.equal(s.faits.length, 1);
+});
+
+test('horaires affinés en cours de route : ce qu il a bloqué reste bloqué', () => {
+  const s = seance(mesure({ opening: { start: 60, end: 150 } })).lire(151);
+  s.aller(140);
+  s.skipper.update(buildPassages(mesure({ opening: { start: 61, end: 149.5 } }), REGLAGES));
+  s.lire(200);
+  assert.equal(s.faits.length, 1);
+});

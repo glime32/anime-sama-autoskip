@@ -126,6 +126,48 @@
     });
   }
 
+  // Lecteurs où l'épisode existe en version légère : Uqload d'abord, Vidmoly (1080p seulement) jamais
+  async function lightSources(epIdx) {
+    const { playerSelect } = getSelects();
+    const found = [];
+    for (let k = 0; k < (playerSelect?.options.length || 0); k++) {
+      const raw = getRawLink(k, epIdx);
+      if (!raw) continue;
+      const info = getHostInfoForLink(raw);
+      if (info.dead || /vidmoly/i.test(info.name || '')) continue;
+      found.push({ raw, name: info.name, uqload: /uqload/i.test(info.name || '') });
+    }
+    const best = found.filter((f) => f.uqload);
+    const out = [];
+    for (const f of best.length ? best : found.slice(0, 2)) {
+      const url = await resolveRawLink(f.raw);
+      if (url) out.push({ name: f.name, url });
+    }
+    return out;
+  }
+
+  // Premiers épisodes de la saison suivante, lus dans sa page
+  async function nextSeasonSources(count) {
+    const next = window.ctSaisonSuivante;
+    if (!next?.url) return null;
+    const html = await (await fetch(next.url, { credentials: 'same-origin' })).text();
+    const token = html.match(/epsJeton\s*=\s*["']([^"']+)/)?.[1];
+    const meta = JSON.parse(html.match(/epsMeta\s*=\s*(\{.*?\});/)?.[1] || '{}');
+    const lists = [...html.matchAll(/var eps\d+\s*=\s*(\[[^\]]*\])/g)].map((m) => {
+      try { return JSON.parse(m[1].replace(/,\s*\]$/, ']')); } catch { return []; }
+    });
+    const sources = {};
+    for (let i = 0; i < count; i++) {
+      const raw = lists.map((l) => l[i]).find((r) => typeof r === 'string' && /uqload/i.test(meta[r.slice(5)]?.[0] || r));
+      if (!raw) continue;
+      const url = raw.startsWith('lien:')
+        ? (await (await fetch(`/api/lien.php?j=${encodeURIComponent(token || '')}&l=${encodeURIComponent(raw.slice(5))}`, { credentials: 'same-origin' })).json())?.u
+        : raw;
+      if (url) sources[i] = [{ name: 'Uqload', url }];
+    }
+    return { pathname: new URL(next.url, location.href).pathname, sources };
+  }
+
   function buildSnapshot() {
     const { epSelect, playerSelect } = getSelects();
     if (!epSelect || !epSelect.options || epSelect.options.length === 0) {
@@ -268,6 +310,16 @@
             playerName: info.name,
             playerHost: info.host
           });
+          break;
+        }
+        case 'LIGHT_SOURCES': {
+          const sources = {};
+          for (const i of payload?.indexes || []) sources[i] = await lightSources(i);
+          reply(reqId, { ok: true, sources });
+          break;
+        }
+        case 'NEXT_SEASON_SOURCES': {
+          reply(reqId, { ok: true, season: await nextSeasonSources(payload?.count || 2) });
           break;
         }
         case 'SYNC_UI_AFTER_SWAP': {

@@ -1,3 +1,4 @@
+import { noteDecision, noteListening, rememberSerie } from './log.js';
 import './recharge-seule.js';
 import { MSG, STORAGE_KEYS } from '../shared/constants.js';
 import {
@@ -25,6 +26,10 @@ import {
   searchAnimeSkipShowId
 } from '../timestamps/sources.js';
 import { fuseTimestamps } from '../timestamps/fusion.js';
+import { decide } from '../timestamps/decision.js';
+import {
+  clearListening, foundFor, holdListening, measureShift, onListened, queuePlan, shiftFor, shiftTimestamps, startPlan, whenDecided
+} from './listening.js';
 import { noteAudio, clearAudio, seasonKinds } from '../timestamps/audio-segments.js';
 
 // Per-tab live status persisted in chrome.storage.session so MV3 service-worker sleep never wipes it
@@ -77,9 +82,11 @@ let prefetchChain = Promise.resolve();
 // Helium ne remet pas les scripts dans les pages déjà ouvertes : sans ça, l'épisode en cours
 // ne serait plus sauté après une mise à jour. Avant la 2.1.0, l'ancien script ne sait pas s'effacer.
 chrome.runtime.onInstalled.addListener(async ({ reason, previousVersion }) => {
-  await chrome.storage.local.remove(['as_ts_cache_v1', 'as_recap_fp_v1', 'as_theme_fp_v1']);
+  await chrome.storage.local.remove(['as_ts_cache_v1', 'as_ts_cache_v2', 'as_recap_fp_v1', 'as_theme_fp_v1']);
   if (reason !== 'update' || (previousVersion || '').localeCompare('2.1.0', 'en', { numeric: true }) < 0) return;
-  const host = chrome.runtime.getManifest().content_scripts.find((c) => c.js.includes('src/content/host-controller.js'));
+  const scripts = chrome.runtime.getManifest().content_scripts;
+  const host = scripts.find((c) => c.js.includes('src/content/host-controller.js'));
+  const player = scripts.find((c) => c.js.includes('src/content/player-controller.js'));
   for (const tab of await chrome.tabs.query({ url: host.matches })) {
     if (tab.discarded) continue;
     const page = { tabId: tab.id };
@@ -88,10 +95,34 @@ chrome.runtime.onInstalled.addListener(async ({ reason, previousVersion }) => {
       await chrome.scripting.executeScript({ target: page, func: () => { window.asReleve = true; } });
       await chrome.scripting.insertCSS({ target: page, files: host.css });
       await chrome.scripting.executeScript({ target: page, files: host.js });
-      await chrome.scripting.executeScript({ target: frames, files: ['src/content/player-controller.js'] });
-    } catch {}
+      await chrome.scripting.executeScript({ target: frames, files: player.js });
+    } catch (e) {
+      globalThis.journal.erreur('scripts_pas_remis', { texte: String(e?.message || e) });
+    }
   }
 });
+
+const listenKeyOf = (descriptor) => (descriptor.seasonKey ? `${descriptor.seasonKey}:${descriptor.lang || ''}` : null);
+
+async function tellTabs(listenKey, episode) {
+  for (const tabId of await getTrackedTabIds()) {
+    chrome.tabs.sendMessage(tabId, { type: MSG.DECIDED, listenKey, episode }).catch(() => {});
+  }
+}
+whenDecided(tellTabs);
+
+// L'onglet donne les adresses des épisodes voisins ; tout le reste se passe dans la page cachée
+async function prepare({ pathname, title, episodeIndex, episodeLabel, sources, later }) {
+  const settings = await getSettings();
+  if (!settings.enabled || !settings.listenAhead) return false;
+  const descriptor = await describe({ pathname, title, episodeIndex, episodeLabel });
+  if (!descriptor?.seasonKey) return false;
+  const plan = { season: listenKeyOf(descriptor), episode: descriptor.episode, malId: descriptor.malId || null, sources };
+  rememberSerie(plan.season, plan.malId);
+  if (later) queuePlan(plan);
+  else await startPlan(plan);
+  return true;
+}
 
 // Les morceaux d'audio arrivent un par un et passent dans l'ordre
 let audioChain = Promise.resolve();
@@ -99,6 +130,11 @@ let audioChain = Promise.resolve();
 async function hear(payload) {
   const { seasonKey, episode } = payload;
   if (!seasonKey || !Number.isInteger(episode) || !Array.isArray(payload.words)) return null;
+  const { listenKey } = payload;
+  if (listenKey && (await foundFor(listenKey, episode))) {
+    if (await measureShift(listenKey, payload)) await tellTabs(listenKey, episode);
+    return null;
+  }
   const found = await noteAudio(payload);
   const key = `${seasonKey}:e${episode}`;
   for (const { kind, ...seg } of found.segs) {
@@ -130,15 +166,10 @@ async function setDynamicCatalogEntry(seasonKey, ids) {
   await chrome.storage.local.set({ [STORAGE_KEYS.CATALOG_DYNAMIC]: map });
 }
 
-async function fetchAndFuseForEpisode(payload) {
+async function describe(payload) {
   const settings = await getSettings();
   const descriptor = resolveEpisodeDescriptor(payload);
-  if (!descriptor) {
-    return { ok: false, reason: 'unrecognized_page', descriptor: null, fused: null };
-  }
-  if (!descriptor.curated && !settings.enableOtherAnimes) {
-    return { ok: false, reason: 'anime_disabled', descriptor, fused: null };
-  }
+  if (!descriptor || (!descriptor.curated && !settings.enableOtherAnimes)) return null;
 
   const seasonKey = buildSeasonKey(descriptor);
   descriptor.seasonKey = seasonKey;
@@ -174,6 +205,14 @@ async function fetchAndFuseForEpisode(payload) {
       }
     }
   }
+
+  return descriptor;
+}
+
+async function fetchAndFuseForEpisode(payload) {
+  const descriptor = await describe(payload);
+  if (!descriptor) return { ok: false, reason: 'unrecognized_page', descriptor: null, fused: null };
+  const { seasonKey } = descriptor;
 
   const rawKey = `${seasonKey || descriptor.animeId}:e${descriptor.episode}`;
   const actualDuration = Number.isFinite(payload.actualDuration) && payload.actualDuration > 300
@@ -223,15 +262,29 @@ async function fetchAndFuseForEpisode(payload) {
     getCachedSeasonKeys(seasonKey)
   ]);
 
-  const fused = fuseTimestamps({
+  const listenKey = listenKeyOf(descriptor);
+  descriptor.listenKey = listenKey;
+  const heard = listenKey ? await foundFor(listenKey, descriptor.episode) : null;
+  const shift = heard && actualDuration ? await shiftFor(listenKey, descriptor.episode, actualDuration) : undefined;
+  // Durée différente et calage pas encore mesuré : ces horaires-là viendraient peut-être d'un autre montage
+  const usable = heard && (!actualDuration || Math.abs(actualDuration - heard.duration) <= 3 || shift !== undefined);
+
+  let fused = fuseTimestamps({
     introDb: rawBundle?.introDb || null,
     aniSkip: rawBundle?.aniSkip || null,
     animeSkipEpisode: rawBundle?.animeSkipEpisode || null,
-    actualDuration,
+    actualDuration: usable ? heard.duration : actualDuration,
     descriptor,
-    seasonOffsetSec,
-    audioVerified: rawBundle?.audioVerified || null
+    seasonOffsetSec: usable ? 0 : seasonOffsetSec,
+    audioVerified: usable ? null : rawBundle?.audioVerified || null
   });
+  if (usable) {
+    fused = shiftTimestamps(decide({ found: heard.found, base: fused, duration: heard.duration }), shift || 0);
+    fused.meta.early = heard.early;
+    fused.meta.neighbours = heard.neighbours;
+  }
+  fused.meta.partial = Boolean(rawBundle?.partial) && !usable;
+  if (actualDuration) noteDecision(descriptor, fused);
 
   return {
     ok: true,
@@ -379,6 +432,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       case MSG.SAVE_SETTINGS: {
         const settings = await saveSettings(msg.settings || {});
+        globalThis.journal.noter('reglage', msg.settings || {});
         const tabIds = await getTrackedTabIds();
         for (const tabId of tabIds) {
           chrome.tabs.sendMessage(tabId, { type: MSG.SAVE_SETTINGS, settings }).catch(() => {});
@@ -422,6 +476,31 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case MSG.NOTE_AUDIO: {
         audioChain = audioChain.then(() => hear(msg.payload || {})).catch(() => null);
         sendResponse({ ok: true, found: await audioChain });
+        break;
+      }
+
+      case MSG.PREPARE: {
+        sendResponse({ ok: await prepare(msg.payload || {}) });
+        break;
+      }
+
+      case MSG.HOLD: {
+        await holdListening(Boolean(msg.on));
+        sendResponse({ ok: true });
+        break;
+      }
+
+      case MSG.LISTENED: {
+        noteListening(msg.detail || {});
+        await onListened(msg.detail || {});
+        sendResponse({ ok: true });
+        break;
+      }
+
+      // Le journal est déjà sur le disque ; on y pousse les dernières lignes et on rend ce qui n'a pas pu partir
+      case MSG.FLUSH_LOG: {
+        await globalThis.journal.vider();
+        sendResponse({ ok: true, waiting: await globalThis.journal.lire() });
         break;
       }
 
@@ -487,6 +566,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case MSG.CLEAR_CACHE: {
         await clearAnimeSkipShowCache();
         await clearAudio();
+        await clearListening();
         prefetchedSeasonProgress.clear();
         await clearTimestampCache();
         sendResponse({ ok: true });
@@ -497,6 +577,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: false, error: 'unknown_message' });
     }
   })().catch((err) => {
+    globalThis.journal.erreur('message_rate', { type: msg.type, texte: String(err?.message || err) });
     sendResponse({ ok: false, error: String(err?.message || err) });
   });
 

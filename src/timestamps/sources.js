@@ -126,6 +126,8 @@ export function selectAnimeSkipEpisode(episodes, { season, episode, absoluteEpis
   for (const ep of episodes) {
     const tsCount = Array.isArray(ep.timestamps) ? ep.timestamps.length : 0;
     if (tsCount === 0) continue;
+    // Une fiche dont le numéro absolu dit un autre épisode n'est pas la nôtre (S2E4, absolu 17, recevait « S2 n° 17 »)
+    if (absStr && ep.absoluteNumber != null && String(ep.absoluteNumber).trim() !== '' && String(ep.absoluteNumber) !== absStr) continue;
 
     let score = 0;
     const epSeasonNull = ep.season == null || String(ep.season).trim() === '';

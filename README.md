@@ -1,4 +1,4 @@
-# Anime-Sama AutoSkip (v1.1.1)
+# Anime-Sama AutoSkip
 
 Extension Chrome (Manifest V3) pour Anime-Sama sur Helium Browser / Chromium (Linux CachyOS / KDE Plasma Wayland).
 
@@ -18,6 +18,10 @@ Extension Chrome (Manifest V3) pour Anime-Sama sur Helium Browser / Chromium (Li
 
 - **Saut automatique précis** des résumés de début d'épisode, openings (y compris tardifs) et endings par fusion multi-sources (`IntroDB` + `AniSkip v2` + `Anime-Skip GraphQL`) avec filtrage des soumissions aberrantes et alignement automatique sur la durée réelle du lecteur.
 - **Protection des scènes post-générique** : saute uniquement l'ending jusqu'à la scène post-générique, puis passe à l'épisode suivant une fois celle-ci terminée.
+- **Sauts vérifiés** : un saut n'est annoncé qu'une fois la nouvelle position relue. S'il ne prend pas, il est retenté trois fois, puis un bouton reste affiché. Avancer ou reculer soi-même dans un passage le laisse jouer.
+- **Pas de saut sur un simple doute** : si une seule base donne un horaire et que rien ne le confirme, ou si le générique défile sur une vraie scène, un bouton « Passer » remplace le saut.
+- **Journal** : chaque décision et chaque saut (série par son numéro MyAnimeList, jamais de titre ni d'adresse), bouton « Journal » dans la fenêtre de l'extension.
+- **Écoute d'avance** (éteinte) : télécharge l'épisode suivant et ses voisins en 360p, compare le son et les images, et mesure les passages sans aucune base. Environ 100 Mo par épisode, pas encore validée.
 - **Reconnaissance audio locale** : chaque segment chargé par le lecteur donne une empreinte (environ 90 Ko par épisode, 5 épisodes gardés par saison).
   - Opening, eyecatch, ending et aperçu sont retrouvés d'un épisode à l'autre, même absents des bases ou mal placés.
   - Sans aucune base : opening dès le 2e épisode vu, eyecatch au 3e.

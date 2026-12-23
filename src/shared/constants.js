@@ -18,6 +18,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   preserveFullscreen: true,
   audioRecapDetection: true,
   audioThemeDetection: true,
+  // Écoute d'avance des épisodes voisins, en 360p (environ 100 Mo par épisode)
+  // Écoute d'avance : éteinte tant qu'elle n'est pas validée sur des épisodes jamais vus
+  listenAhead: false,
   showUndoToast: true,
   undoDurationSeconds: 5,
   // Catalog scope: true = MHA first-class + curated classics + auto-resolve other animes
@@ -32,7 +35,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 export const STORAGE_KEYS = Object.freeze({
   SETTINGS: 'as_settings_v1',
   PLAYER_PREFS: 'as_player_prefs_v1',
-  TIMESTAMP_CACHE: 'as_ts_cache_v2',
+  TIMESTAMP_CACHE: 'as_ts_cache_v3',
   SEASON_OFFSETS: 'as_season_offsets_v1',
   CATALOG_DYNAMIC: 'as_catalog_dyn_v1',
   SESSION_STATE: 'as_session_state_v1'
@@ -48,6 +51,11 @@ export const MSG = Object.freeze({
   PREFETCH_SEASON: 'AS_PREFETCH_SEASON',
   GET_SEASON_CACHE_STATS: 'AS_GET_SEASON_CACHE_STATS',
   NOTE_AUDIO: 'AS_NOTE_AUDIO',
+  PREPARE: 'AS_PREPARE',
+  HOLD: 'AS_HOLD',
+  LISTENED: 'AS_LISTENED',
+  DECIDED: 'AS_DECIDED',
+  FLUSH_LOG: 'AS_FLUSH_LOG',
   GET_SEASON_OFFSET: 'AS_GET_SEASON_OFFSET',
   SAVE_SEASON_OFFSET: 'AS_SAVE_SEASON_OFFSET',
   GET_TAB_STATUS: 'AS_GET_TAB_STATUS',

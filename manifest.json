@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Anime-Sama AutoSkip",
-  "version": "2.1.0",
+  "version": "2.3.0",
   "update_url": "https://raw.githubusercontent.com/glime32/anime-sama-autoskip/main/update.xml",
   "description": "Skip automatique précis des résumés, openings et endings sur Anime-Sama, protection post-générique et préchargement d'épisodes (optimisé pour My Hero Academia).",
   "icons": {
@@ -12,7 +12,9 @@
   "permissions": [
     "storage",
     "alarms",
-    "scripting"
+    "scripting",
+    "offscreen",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "https://*/*",
@@ -93,6 +95,8 @@
         "https://anime-sama.cc/catalogue/*"
       ],
       "js": [
+        "src/shared/journal.js",
+        "src/content/passages.js",
         "src/content/host-controller.js"
       ],
       "css": [
@@ -122,6 +126,8 @@
       "all_frames": true,
       "match_about_blank": false,
       "js": [
+        "src/shared/journal.js",
+        "src/content/passages.js",
         "src/content/player-controller.js"
       ],
       "run_at": "document_end"

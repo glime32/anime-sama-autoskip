@@ -1,0 +1,166 @@
+// Arbitrage entre l'analyse de l'épisode (son + images) et les bases en ligne.
+// Règle : mieux vaut un passage oublié qu'une scène coupée.
+import { analyzeEpisode } from './episode-analysis.js';
+import { coversEpisode } from './themes.js';
+
+const round2 = (n) => Math.round(n * 100) / 100;
+const near = (a, b, tol) => Math.abs(a - b) <= tol;
+const median = (l) => [...l].sort((a, b) => a - b)[(l.length - 1) >> 1];
+const seg = (s, source, confidence) => ({ start: round2(s.start), end: round2(s.end), source, confidence });
+
+// Une fiche de base est crue si ses repères tombent sur ceux qu'on a mesurés ; elle est alors recalée dessus.
+function checkBase(found, base) {
+  const gaps = [];
+  let wrong = 0;
+  const compare = (mine, theirs) => {
+    if (!mine || !theirs) return;
+    const gap = mine.start - theirs.start;
+    if (Math.abs(gap) <= 6) gaps.push(gap);
+    else wrong++;
+  };
+  compare(found.op, base.opening);
+  // La fin de l'ending est plus sûre que son début (certains commencent sous la dernière scène)
+  compare(found.ed && { start: found.ed.end }, base.ending && { start: base.ending.end });
+  compare(found.eyecatch, base.intermissions?.[0]);
+  return { valid: gaps.length > 0 && gaps.length > wrong, contradicted: wrong > 0 && wrong >= gaps.length, shift: gaps.length ? median(gaps) : 0, gaps: gaps.length };
+}
+
+const moved = (s, d) => (s ? { ...s, start: s.start + d, end: s.end == null ? null : s.end + d, ...(s.recapEnd ? { recapEnd: s.recapEnd + d } : {}) } : null);
+
+export function decide({ found, base: told, duration }) {
+  const solid = (s) => (s?.overStory ? null : s);
+  const base = { ...told, opening: solid(told.opening), ending: solid(told.ending) };
+  const journal = [];
+  const say = (what, choice, why) => journal.push({ what, ...(choice ? { from: round2(choice.start), to: round2(choice.end ?? duration) } : {}), why });
+  const check = checkBase(found, base);
+  const b = (s) => (check.valid ? moved(s, check.shift) : null);
+
+  const theme = (kind, mine, theirs) => {
+    if (mine) {
+      const agrees = theirs && (near(mine.start, theirs.start, 6) || near(mine.end, theirs.end, 4));
+      const sure = mine.theme || mine.votes >= 2 || agrees;
+      if (sure || (mine.ber < 0.2 && mine.end - mine.start >= 60)) {
+        // Même fin mais début plus tôt dans une fiche confirmée : l'écoute n'a pris le générique qu'en route
+        const longer = check.valid && theirs && near(mine.end, theirs.end + check.shift, 4) && theirs.start + check.shift < mine.start - 3 && theirs.end - theirs.start <= 100;
+        const c = seg(longer ? { start: theirs.start + check.shift, end: mine.end } : mine, 'ecoute', mine.theme || (mine.votes >= 2 && agrees) ? 0.99 : sure ? 0.97 : 0.9);
+        say(kind, c, `${mine.theme ? 'musique officielle, ' : ''}${mine.votes} voix${theirs ? (agrees ? ', base d’accord' : ', base contredite') : ''}`);
+        return c;
+      }
+    }
+    if (theirs) {
+      const strong = (theirs.confidence || 0) >= 0.94;
+      if (check.valid || (strong && !check.contradicted)) {
+        const c = { ...seg(check.valid ? moved(theirs, check.shift) : theirs, theirs.source, theirs.confidence) };
+        say(kind, c, `base seule (${theirs.source})`);
+        return c;
+      }
+      say(kind, null, `base douteuse écartée (${theirs.source}, ${round2(theirs.start)})`);
+    }
+    return null;
+  };
+
+  const opening = theme('opening', found.op, base.opening);
+  const ending = theme('ending', found.ed, base.ending);
+
+  // Résumé du début
+  let recap = null;
+  const seenStart = found.recaps?.start;
+  const baseStart = b(base.recap);
+  if (baseStart && (!opening || baseStart.start < opening.start)) {
+    const end = opening ? Math.min(baseStart.end, opening.start) : baseStart.end;
+    recap = seg({ start: Math.max(0, baseStart.start < 3 ? 0 : baseStart.start), end: Math.max(end, seenStart?.end || 0) }, 'base', 0.94);
+    say('résumé', recap, `base confirmée${seenStart ? ` et ${seenStart.seen} s d'images déjà vues` : ''}`);
+  } else if (seenStart) {
+    recap = seg(seenStart, 'images', 0.93);
+    say('résumé', recap, `${seenStart.seen} s d'images déjà vues`);
+  }
+  if (recap && opening && opening.start - recap.end <= 6) recap.end = Math.max(recap.end, opening.start);
+  if (recap && recap.end - recap.start < 6) recap = null;
+  if (recap) recap.mergesIntoOp = Boolean(opening && opening.start - recap.end <= 3.5 && opening.start >= recap.end - 0.5);
+
+  // Résumé juste après l'opening
+  let postOpRecap = null;
+  if (opening) {
+    const seenAfter = found.recaps?.afterOp;
+    const baseAfter = b(base.postOpRecap);
+    const ends = [seenAfter?.end, baseAfter && near(baseAfter.start, opening.end, 6) ? baseAfter.end : null].filter(Boolean);
+    if (ends.length && Math.max(...ends) - opening.end >= 6) {
+      postOpRecap = { start: opening.end, end: round2(Math.max(...ends)), source: seenAfter ? 'images' : 'base', includesTitleCard: true };
+      say('résumé après opening', postOpRecap, `${seenAfter ? `${seenAfter.seen} s d'images déjà vues` : ''}${ends.length > 1 ? ', ' : ''}${baseAfter ? 'base confirmée' : ''}`);
+    }
+  }
+
+  // Eyecatch, et la scène rejouée derrière
+  const intermissions = [];
+  const baseMid = b(base.intermissions?.[0]);
+  if (found.eyecatch && (found.eyecatch.votes >= 2 || (baseMid && near(found.eyecatch.start, baseMid.start, 8)))) {
+    const mid = { ...found.eyecatch };
+    // Certains eyecatchs ont deux moitiés, dont une seule est commune aux voisins
+    if (baseMid && near(mid.start, baseMid.start, 1.5) && baseMid.end - mid.end < 12) mid.end = Math.max(mid.end, baseMid.end);
+    else if (baseMid && near(mid.end, baseMid.end, 1.5) && mid.start - baseMid.start < 12) mid.start = Math.min(mid.start, baseMid.start);
+    intermissions.push(seg(mid, 'ecoute', 0.97));
+    say('eyecatch', mid, `${found.eyecatch.votes} voix${baseMid ? ', base d’accord' : ''}`);
+  } else if (baseMid) {
+    intermissions.push(seg(baseMid, 'base', 0.94));
+    say('eyecatch', baseMid, 'base confirmée');
+  } else if (found.eyecatch) say('eyecatch', null, `une seule voix à ${round2(found.eyecatch.start)} : pas sauté`);
+  if (intermissions[0]) {
+    const replay = Math.max(found.replay && near(found.replay.start, intermissions[0].end, 3) ? found.replay.end : 0, baseMid?.recapEnd || 0);
+    if (replay > intermissions[0].end + 2) {
+      intermissions[0].recapEnd = round2(replay);
+      say('scène rejouée', { start: intermissions[0].end, end: replay }, found.replay ? 'images d’avant l’eyecatch' : 'base confirmée');
+    }
+  }
+
+  // Après l'ending : aperçu (on enchaîne) ou scène (on la garde)
+  let preview = null;
+  let postCredits = null;
+  if (ending) {
+    const basePreview = b(base.preview);
+    const baseScene = base.postCredits?.explicit && base.postCredits.source === 'anime-skip' ? b(base.postCredits) : null;
+    const tail = duration - ending.end;
+    let from = found.preview ? found.preview.start : basePreview && !basePreview.estimated ? basePreview.start : null;
+    // La base décrit une scène là où l'analyse voit déjà l'aperçu : dans le doute, la scène est gardée
+    if (from !== null && baseScene && baseScene.end - baseScene.start >= 8 && baseScene.end > from + 8) from = Math.min(duration, baseScene.end);
+    if (from !== null && from - ending.end <= 5) {
+      preview = { start: round2(ending.end), end: round2(duration), source: found.preview ? found.preview.by : 'base' };
+      say('aperçu', preview, found.preview ? `preuve : ${found.preview.by}` : 'base confirmée');
+    } else if (from !== null) {
+      postCredits = { start: ending.end, end: round2(from), explicit: true, source: 'ecoute' };
+      preview = { start: round2(from), end: round2(duration), source: found.preview ? found.preview.by : 'base' };
+      say('scène après générique gardée', postCredits, '');
+      say('aperçu', preview, found.preview ? `preuve : ${found.preview.by}` : 'base confirmée');
+    } else if (tail > 6) {
+      postCredits = { start: ending.end, end: null, explicit: false, remaining: round2(tail), source: 'prudence' };
+      say('fin gardée', { start: ending.end, end: duration }, 'rien ne prouve que ce soit un aperçu');
+    }
+  }
+
+  return {
+    duration: round2(duration), recap, opening, postOpRecap, intermissions, ending, postCredits, preview,
+    meta: { ...(base.meta || {}), analysed: true, baseValid: check.valid, baseShift: round2(check.shift), opConflictCandidates: [], edConflictCandidates: [] },
+    journal
+  };
+}
+
+// Banc d'essai : toute une saison, chaque épisode face à ses voisins présents (2 avant, 2 après).
+export async function pourLeBanc({ eps, tous, lire, bases, themes: raw, fuseTimestamps }) {
+  const list = raw.map((t) => ({ ...t, words: t.words || new Uint32Array(Uint8Array.from(atob(t.mots), (c) => c.charCodeAt(0)).buffer) }));
+  const themesOf = (n) => list.filter((t) => coversEpisode(t.episodes, n));
+  const cache = new Map();
+  const get = (n) => { if (!cache.has(n)) cache.set(n, lire(n)); return cache.get(n); };
+  const around = (n) => tous.filter((x) => x !== n && Math.abs(x - n) <= 2).map(get);
+  const known = {};
+  for (const n of [...new Set(eps.flatMap((e) => [e - 1, e, e + 1]))].filter((x) => tous.includes(x))) {
+    const r = analyzeEpisode(get(n), around(n), { themes: themesOf(n) });
+    known[n] = { op: r.op, ed: r.ed, eyecatch: r.eyecatch, preview: r.preview };
+  }
+  const out = {};
+  for (const n of eps) {
+    const ep = get(n);
+    const { brut, d } = bases(n);
+    const base = fuseTimestamps({ ...brut, actualDuration: ep.duration, descriptor: d });
+    out[n] = decide({ found: analyzeEpisode(ep, around(n), { themes: themesOf(n), known }), base, duration: ep.duration });
+  }
+  return out;
+}

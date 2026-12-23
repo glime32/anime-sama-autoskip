@@ -26,6 +26,7 @@
 
   let hlsSegments = []; // [{ url, start, end, duration }]
   let pendingPrefetch = null;
+  let prefetchChain = Promise.resolve();
   const prefetchedUrls = new Set();
 
   let preserveFullscreenEnabled = true;
@@ -43,6 +44,31 @@
   function emitToController(event, payload) {
     window.postMessage({ channel: CHANNEL, dir: 'from-main', event, payload }, '*');
   }
+
+  // --- Boutons du lecteur ---
+  // Un épisode préchargé attend en pause : le lecteur y affiche −10, pause et +10, et ne les cache plus quand la
+  // lecture repart toute seule (gênant surtout en tablette). Sans geste de sa part, on les cache nous-mêmes.
+  let touchedAt = -Infinity;
+  for (const type of ['pointermove', 'pointerdown', 'touchstart']) {
+    window.addEventListener(type, (e) => { if (e.isTrusted) touchedAt = performance.now(); }, { capture: true, passive: true });
+  }
+  function hideControls() {
+    const video = document.querySelector('video');
+    if (!video || video.paused || performance.now() - touchedAt < 2600) return;
+    const left = document.querySelectorAll('.anime-pause-overlay.is-visible');
+    left.forEach((el) => {
+      el.classList.remove('is-visible');
+      el.setAttribute('aria-hidden', 'true');
+    });
+    const root = getJwPlayer()?.getContainer?.();
+    const jwShown = Boolean(root && !root.classList.contains('jw-flag-user-inactive'));
+    if (jwShown) root.classList.add('jw-flag-user-inactive');
+    if (left.length || jwShown) emitToController('NOTE', { type: 'boutons_caches', detail: { calque: left.length, jw: jwShown } });
+  }
+  function hideControlsSoon() {
+    for (const ms of [0, 300, 1200, 2800]) setTimeout(hideControls, ms);
+  }
+  document.addEventListener('playing', hideControlsSoon, true);
 
   // --- Vidmoly Anime-Sama 3s logo auto-skip ---
   function syncSiteIntroStyle() {
@@ -111,18 +137,17 @@
     }
 
     if (segs.length > 5) {
+      // Changement de qualité : même épisode, même horloge. Le calage n'est refait que pour une autre vidéo.
+      if (Math.abs(cursor - playlistLength) > 5) ptsBase = null;
+      playlistLength = cursor;
       hlsSegments = segs;
       heardSegments.clear();
-      ptsBase = null;
+      realStarts.clear();
       lastPcm = null;
-      emitToController('HLS_PLAYLIST_READY', {
-        segmentCount: segs.length,
-        totalDuration: Math.round(cursor * 100) / 100
-      });
-      if (pendingPrefetch) {
+      if (pendingPrefetch !== null) {
         const queued = pendingPrefetch;
         pendingPrefetch = null;
-        prefetchSegmentsAt(queued.time, queued.count);
+        prefetchSegmentsAt(queued);
       }
     }
   }
@@ -174,51 +199,55 @@
     return false;
   }
 
-  // Pure native HTTP cache warming (zero XHR monkey-patching, zero RAM retained!)
-  async function prefetchSegmentsAt(targetSec, count = 2) {
+  // Met l'arrivée d'un saut dans le cache du navigateur. Les segments sont coupés aux images clés : leur vrai
+  // début s'écarte de 0 à 4 s de la playlist. On prend donc aussi celui d'avant quand la cible est près du bord.
+  async function prefetchSegmentsAt(targetSec) {
     if (!origFetch || !Number.isFinite(targetSec)) return;
     if (hlsSegments.length === 0) await discoverPlaylistFromPerformance();
     if (hlsSegments.length === 0) {
-      pendingPrefetch = { time: targetSec, count };
+      pendingPrefetch = targetSec;
       return;
     }
+    let drift = 0;
+    let nearest = Infinity;
+    for (const [idx, start] of realStarts) {
+      const away = Math.abs(hlsSegments[idx].start - targetSec);
+      if (away < nearest) {
+        nearest = away;
+        drift = start - hlsSegments[idx].start;
+      }
+    }
+    const at = Math.max(0, targetSec - drift);
+    const main = hlsSegments.findIndex((s) => s.end > at);
+    if (main < 0) return;
+    const wanted = [main];
+    if (main > 0 && at - hlsSegments[main].start < 4) wanted.push(main - 1);
+    if (hlsSegments[main].end - at < 6 && main + 1 < hlsSegments.length) wanted.push(main + 1);
 
-    const startIdx = hlsSegments.findIndex((s) => s.end > Math.max(0, targetSec - 0.5));
-    if (startIdx < 0) return;
-
-    // On large (>=15s) HLS segments (e.g. 20s / 16MB chunks), 1 segment already provides 20s of post-skip buffer!
-    const effCount = hlsSegments[startIdx].duration >= 15 ? 1 : Math.min(count, 2);
-    const targets = hlsSegments.slice(startIdx, startIdx + effCount);
-    let fetched = 0;
-    let totalBytes = 0;
-
-    await Promise.all(
-      targets.map(async (seg) => {
-        if (prefetchedUrls.has(seg.url)) {
-          fetched++;
-          return;
-        }
-        prefetchedUrls.add(seg.url);
+    const started = performance.now();
+    let bytes = 0;
+    let got = 0;
+    for (const idx of wanted) {
+      const { url } = hlsSegments[idx];
+      if (!prefetchedUrls.has(url)) {
         try {
-          const resp = await origFetch(seg.url, { cache: 'default' });
-          if (!resp.ok) return;
-          const buf = await resp.arrayBuffer();
-          fetched++;
-          totalBytes += buf.byteLength;
-          // Immediately let buf be GC'd — Chromium's native HTTP cache now holds the segment!
-        } catch {}
-      })
-    );
-
-    emitToController('PREFETCH_RESULT', {
-      ok: fetched > 0,
-      targetSec,
-      segmentsPrefetched: fetched,
-      bytes: totalBytes
-    });
+          const resp = await origFetch(url, { cache: 'default', priority: 'low' });
+          if (!resp.ok) continue;
+          bytes += (await resp.arrayBuffer()).byteLength;
+          prefetchedUrls.add(url);
+        } catch {
+          continue;
+        }
+      }
+      got++;
+    }
+    emitToController('PREFETCH_RESULT', { vers: targetSec, segments: `${got}/${wanted.length}`, Mo: bytes / 1e6, ms: Math.round(performance.now() - started) });
   }
 
   const heardSegments = new Set();
+  // Vrai début de chaque segment entendu, dans l'horloge du lecteur
+  const realStarts = new Map();
+  let playlistLength = 0;
   let ptsBase = null;
   let lastPcm = null;
   let listenChain = Promise.resolve();
@@ -233,6 +262,7 @@
     heardSegments.add(idx);
     if (ptsBase === null) ptsBase = audio.pts - hlsSegments[idx].start;
     const startSec = audio.pts - ptsBase;
+    realStarts.set(idx, startSec);
     listenChain = listenChain.then(() => fingerprintSegment(idx, startSec, audio.data)).catch(() => {});
   }
 
@@ -653,7 +683,10 @@
         const t = Number(payload?.time);
         if (!Number.isFinite(t) || t < 0) break;
         const wasPlaying = video ? !video.paused : true;
-        if (jw && typeof jw.seek === 'function') {
+        // Deuxième essai : le lecteur n'a pas obéi, on parle à la vidéo elle-même
+        if (payload?.direct && video) {
+          video.currentTime = t;
+        } else if (jw && typeof jw.seek === 'function') {
           try { jw.seek(t); } catch { if (video) video.currentTime = t; }
         } else if (vjs && typeof vjs.currentTime === 'function') {
           try { vjs.currentTime(t); } catch { if (video) video.currentTime = t; }
@@ -735,7 +768,12 @@
       }
 
       case 'PREFETCH_HLS_AT': {
-        prefetchSegmentsAt(Number(payload?.time), Number(payload?.count) || 2);
+        prefetchChain = prefetchChain.then(() => prefetchSegmentsAt(Number(payload?.time))).catch(() => {});
+        break;
+      }
+
+      case 'HIDE_CONTROLS': {
+        hideControlsSoon();
         break;
       }
 

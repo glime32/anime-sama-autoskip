@@ -34,6 +34,9 @@
     FETCH_TIMESTAMPS: 'AS_FETCH_TIMESTAMPS',
     PREFETCH_SEASON: 'AS_PREFETCH_SEASON',
     NOTE_AUDIO: 'AS_NOTE_AUDIO',
+    PREPARE: 'AS_PREPARE',
+    HOLD: 'AS_HOLD',
+    DECIDED: 'AS_DECIDED',
     SAVE_SEASON_OFFSET: 'AS_SAVE_SEASON_OFFSET',
     UPDATE_TAB_STATUS: 'AS_UPDATE_TAB_STATUS',
     PING_TAB_STATUS: 'AS_PING_TAB_STATUS',
@@ -101,13 +104,13 @@
     return `${m}:${r < 10 ? '0' : ''}${r}`;
   }
 
-  function callMain(action, payload = {}) {
+  function callMain(action, payload = {}, patience = 4000) {
     return new Promise((resolve) => {
       const reqId = reqSeq++;
       const timer = setTimeout(() => {
         pendingMainReqs.delete(reqId);
         resolve(null);
-      }, 4000);
+      }, patience);
       pendingMainReqs.set(reqId, (res) => {
         clearTimeout(timer);
         resolve(res);
@@ -434,6 +437,31 @@
     updateStatusChip();
   }
 
+  // Où commencer l'épisode préchargé : après ce qui serait sauté dès les premières secondes.
+  // L'arrivée du saut suivant (souvent l'après-opening) est gardée au chaud pour qu'il ne charge rien.
+  function landing(ts) {
+    // Une base seule ne suffit pas pour commencer plus loin que 0:00 : le lecteur jugera à l'oreille
+    const ear = { kinds: currentAudioKinds, until: Infinity, waiting: Boolean(ts?.meta?.partial) };
+    const { start, next } = globalThis.asPassages.landing(globalThis.asPassages.buildPassages(ts, settings, ear));
+    return { preloadTargetStart: start, preloadPostOpTarget: next };
+  }
+
+  function preloadConfig(pre) {
+    return {
+      episodeIndex: pre.episodeIndex,
+      settings,
+      timestamps: pre.timestamps,
+      descriptor: pre.descriptor,
+      playerPrefs,
+      audioKinds: currentAudioKinds,
+      hasNextEpisode: pre.episodeIndex + 1 < (snapshot?.totalEpisodes || 0),
+      hasNextSeason: Boolean(settings?.autoNextSeason && snapshot?.nextSeason?.url),
+      preloadTargetStart: pre.preloadTargetStart,
+      preloadPostOpTarget: pre.preloadPostOpTarget || 0,
+      hostIsFullscreen: isHostFullscreen()
+    };
+  }
+
   async function startPreloadingNextEpisode() {
     if (!settings?.enabled || !settings?.preloadNextEpisode || !snapshot?.hasNextEpisode) return;
     const nextIdx = snapshot.episodeIndex + 1;
@@ -443,21 +471,20 @@
 
     // 1. Resolve next episode embed URL + fetch its timestamps in parallel!
     const prefHost = settings.preservePlayer ? (playerPrefs?.preferredHost || snapshot.playerName) : null;
+    const request = {
+      pathname: snapshot.pathname,
+      title: snapshot.title,
+      episodeIndex: nextIdx,
+      episodeLabel: snapshot.nextEpisodeLabel || `Episode ${nextIdx + 1}`
+    };
     const [resolved, tsResp] = await Promise.all([
+
       callMain('RESOLVE_EPISODE', {
         episodeIndex: nextIdx,
         preferredHostName: prefHost,
         fallbackPlayerIndex: snapshot.playerIndex
       }),
-      sendRuntime({
-        type: MSG.FETCH_TIMESTAMPS,
-        payload: {
-          pathname: snapshot.pathname,
-          title: snapshot.title,
-          episodeIndex: nextIdx,
-          episodeLabel: snapshot.nextEpisodeLabel || `Episode ${nextIdx + 1}`
-        }
-      })
+      sendRuntime({ type: MSG.FETCH_TIMESTAMPS, payload: request })
     ]);
 
     if (!resolved?.ok || !resolved.url) return;
@@ -466,24 +493,6 @@
 
     const nextTimestamps = tsResp?.ok ? tsResp.fused : null;
     const nextDescriptor = tsResp?.ok ? tsResp.descriptor : null;
-
-    // Determine optimal pre-seek start for preloaded next episode (skips t=0 recap + OP + post-OP recap!)
-    let preloadTargetStart = 0;
-    const postOpEnd =
-      nextTimestamps?.postOpRecap && settings.skipRecap === 'auto'
-        ? nextTimestamps.postOpRecap.end + 0.1
-        : nextTimestamps?.opening
-          ? nextTimestamps.opening.end + (settings.openingEndMargin || 0.15)
-          : 0;
-
-    if (nextTimestamps?.recap && settings.skipRecap === 'auto' && nextTimestamps.recap.start <= 5) {
-      preloadTargetStart =
-        nextTimestamps.recap.mergesIntoOp && settings.skipOpening === 'auto' && nextTimestamps.opening
-          ? postOpEnd
-          : nextTimestamps.recap.end;
-    } else if (nextTimestamps?.opening && settings.skipOpening === 'auto' && nextTimestamps.opening.start <= 5) {
-      preloadTargetStart = postOpEnd;
-    }
 
     const container = getPlayerContainer();
     if (!container) return;
@@ -508,11 +517,12 @@
       timestamps: nextTimestamps,
       partial: Boolean(tsResp?.partial),
       descriptor: nextDescriptor,
-      preloadTargetStart,
-      preloadPostOpTarget: preloadTargetStart <= 2 && postOpEnd > 5 ? postOpEnd : 0
+      request,
+      ...landing(nextTimestamps)
     };
 
     container.appendChild(iframe);
+    say('precharge_la_suite', { suite: nextDescriptor?.episode, depart: preloadState.preloadTargetStart, au_chaud: preloadState.preloadPostOpTarget, mesuree: Boolean(nextTimestamps?.meta?.analysed) });
     publishTabStatus();
   }
 
@@ -662,6 +672,57 @@
     }
   }
 
+  // Donne au service worker les adresses des épisodes voisins, pour qu'il les écoute à l'avance
+  let preparedFor = null;
+  async function prepareNeighbours() {
+    if (!settings?.listenAhead || !currentDescriptor?.listenKey || !snapshot?.ready) return;
+    const { listenKey, episode } = currentDescriptor;
+    const index = snapshot.episodeIndex;
+    if (preparedFor === `${listenKey}:${episode}`) return;
+    preparedFor = `${listenKey}:${episode}`;
+    const page = { pathname: snapshot.pathname, title: snapshot.title };
+    const total = snapshot.totalEpisodes || 0;
+    const indexes = [index, index + 1, index - 1, index + 2].filter((i) => i >= 0 && i < total);
+    const answer = await callMain('LIGHT_SOURCES', { indexes }, 30000);
+    if (snapshot.episodeIndex !== index || !answer?.sources) { preparedFor = null; return; }
+    const sources = {};
+    for (const i of indexes) if (answer.sources[i]?.length) sources[episode + i - index] = answer.sources[i];
+    await sendRuntime({ type: MSG.PREPARE, payload: { ...page, episodeIndex: index, episodeLabel: snapshot.episodeLabel, sources } });
+
+    if (index >= total - 2 && snapshot.nextSeason?.url) {
+      const { season } = (await callMain('NEXT_SEASON_SOURCES', { count: 3 }, 30000)) || {};
+      if (!season) return;
+      await sendRuntime({
+        type: MSG.PREPARE,
+        payload: {
+          pathname: season.pathname, title: snapshot.title, episodeIndex: 0, episodeLabel: 'Episode 1', later: true,
+          sources: Object.fromEntries(Object.entries(season.sources).map(([i, s]) => [Number(i) + 1, s]))
+        }
+      });
+    }
+  }
+
+  // L'écoute vient de finir pour un épisode : on reprend ses horaires, là où il en est
+  async function onDecided({ listenKey, episode }) {
+    if (currentDescriptor?.listenKey === listenKey && currentDescriptor.episode === episode) {
+      await loadTimestampsForCurrent(lastKnownDuration);
+      return;
+    }
+    if (preloadState?.descriptor?.listenKey === listenKey && preloadState.descriptor.episode === episode) {
+      const pre = preloadState;
+      const resp = await sendRuntime({ type: MSG.FETCH_TIMESTAMPS, payload: pre.request });
+      if (!resp?.ok || preloadState !== pre) return;
+      Object.assign(pre, { timestamps: resp.fused, descriptor: resp.descriptor, partial: Boolean(resp.partial) }, landing(resp.fused));
+      sendToIframe(pre.iframe, 'INIT_CONFIG', preloadConfig(pre));
+    }
+  }
+
+  // --- journal (règle commune) : série par son numéro, jamais un titre ni une adresse
+  function say(event, detail = {}, level = 'noter') {
+    const d = currentDescriptor;
+    globalThis.journal?.[level](event, { serie: d?.malId || null, saison: d?.season, ep: d?.episode, lecteur: snapshot?.playerName || null, ...detail });
+  }
+
   function scheduleSeasonLocalPrefetch() {
     if (!snapshot?.ready || !currentDescriptor?.seasonKey || contextInvalidated) return;
 
@@ -769,6 +830,7 @@
         audioKinds: currentAudioKinds,
       });
       scheduleSeasonLocalPrefetch();
+      prepareNeighbours();
     } else {
       currentDescriptor = resp?.descriptor || null;
       currentTimestamps = null;
@@ -847,7 +909,8 @@
   });
 
   async function noteAudio(iframe, payload) {
-    const res = await sendRuntime({ type: MSG.NOTE_AUDIO, payload });
+    const listenKey = (iframe === preloadState?.iframe ? preloadState.descriptor : currentDescriptor)?.listenKey;
+    const res = await sendRuntime({ type: MSG.NOTE_AUDIO, payload: { ...payload, listenKey } });
     sendToIframe(iframe, 'AUDIO_FOUND', { found: res?.found || null, epoch: payload.epoch, endSec: payload.endSec });
   }
 
@@ -874,19 +937,7 @@
     if (isFromPreload) {
       if (event === 'IFRAME_HELLO') {
         preloadState.frameId = frameId;
-        sendToIframe(preloadState.iframe, 'INIT_CONFIG', {
-          episodeIndex: preloadState.episodeIndex,
-          settings,
-          timestamps: preloadState.timestamps,
-          descriptor: preloadState.descriptor,
-          playerPrefs,
-          audioKinds: currentAudioKinds,
-          hasNextEpisode: preloadState.episodeIndex + 1 < (snapshot?.totalEpisodes || 0),
-          hasNextSeason: Boolean(settings?.autoNextSeason && snapshot?.nextSeason?.url),
-          preloadTargetStart: preloadState.preloadTargetStart,
-          preloadPostOpTarget: preloadState.preloadPostOpTarget || 0,
-          hostIsFullscreen: isHostFullscreen()
-        });
+        sendToIframe(preloadState.iframe, 'INIT_CONFIG', preloadConfig(preloadState));
       } else if (event === 'PRELOAD_READY') {
         preloadState.ready = true;
         publishTabStatus();
@@ -965,12 +1016,7 @@
       }
 
       case 'SKIP_EXECUTED': {
-        showUndoToast(payload?.label || 'Segment passé', {
-          kind: payload?.kind,
-          from: payload?.from,
-          to: payload?.to,
-          intermissionIndex: payload?.intermissionIndex
-        });
+        showUndoToast(payload?.label || 'Passage passé', { ids: payload?.ids, from: payload?.from });
         break;
       }
 
@@ -994,7 +1040,13 @@
         break;
       }
 
+      case 'BUFFER': {
+        if (settings?.listenAhead) sendRuntime({ type: MSG.HOLD, on: Boolean(payload?.low) });
+        break;
+      }
+
       case 'REQUEST_NEXT_EPISODE': {
+        say('passage_a_la_suite', { raison: payload?.reason, a: payload?.at, prete: Boolean(preloadState?.ready), prechargee: Boolean(preloadState), plein_ecran: isHostFullscreen() });
         advanceToNextEpisode();
         break;
       }
@@ -1065,6 +1117,10 @@
       sendResponse({ ok: true });
       return false;
     }
+    if (msg.type === MSG.DECIDED) {
+      onDecided(msg);
+      return false;
+    }
     if (msg.type === MSG.SAVE_SEASON_OFFSET) {
       loadTimestampsForCurrent(lastKnownDuration).then(() => sendResponse({ ok: true }));
       return true;
@@ -1116,6 +1172,14 @@
     await settingsReady;
 
     ensureHud();
+    // Saison suivante : la page d'avant était en plein écran. Une seule demande ; sans la règle du navigateur
+    // qui l'autorise sans clic, elle échoue sans dégât.
+    try {
+      if (sessionStorage.getItem('as_want_fs')) {
+        sessionStorage.removeItem('as_want_fs');
+        getPlayerContainer()?.requestFullscreen().catch(() => {});
+      }
+    } catch {}
 
     // Wait for Anime-Sama's async account/history restore (window.asHisto.pret) so we read
     // the actual saved episode instead of transient index 0 (Episode 1)!

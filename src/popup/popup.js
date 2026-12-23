@@ -4,8 +4,7 @@ const BOOL_KEYS = [
   'enabled',
   'skipSiteIntro',
   'protectPostCredits',
-  'audioRecapDetection',
-  'audioThemeDetection',
+  'listenAhead',
   'autoNextEpisode',
   'autoNextSeason',
   'preloadNextEpisode',
@@ -205,6 +204,22 @@ async function init() {
     ctrl.querySelectorAll('button').forEach((btn) => {
       btn.addEventListener('click', () => updateSetting({ [key]: btn.dataset.val }));
     });
+  });
+
+  // Le journal est écrit sur le disque au fil de l'eau : on y pousse la fin et on donne le chemin.
+  // Sans le programme qui l'écrit, les lignes sont encore dans l'extension : on les enregistre dans un fichier.
+  const btnJournal = document.getElementById('btnJournal');
+  btnJournal.addEventListener('click', async () => {
+    const { waiting = [] } = (await sendMsg({ type: MSG.FLUSH_LOG })) || {};
+    const jour = new Date().toLocaleDateString('fr-CA');
+    if (waiting.length) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([waiting.map((l) => JSON.stringify(l)).join('\n')], { type: 'application/x-ndjson' }));
+      a.download = `autoskip-${jour}.jsonl`;
+      a.click();
+    } else await navigator.clipboard.writeText(`~/.local/state/journaux/autoskip/${jour}.jsonl`);
+    btnJournal.textContent = waiting.length ? 'Fichier enregistré' : 'Chemin copié';
+    setTimeout(() => { btnJournal.textContent = 'Journal'; }, 1800);
   });
 
   const btnClear = document.getElementById('btnClearCache');
