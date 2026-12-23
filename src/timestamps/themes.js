@@ -18,6 +18,31 @@ export function coversEpisode(ranges, episode) {
   });
 }
 
+// Certains épisodes sont en version 25 images/s : tout y va 4,27 % plus vite, musique comprise (Hunter x Hunter)
+export const FAST = 25 / 23.976;
+export function sped(pcm) {
+  const out = new Float32Array(Math.floor(pcm.length / FAST) - 1);
+  for (let i = 0; i < out.length; i++) {
+    const x = i * FAST;
+    const k = Math.floor(x);
+    out[i] = pcm[k] + (pcm[k + 1] - pcm[k]) * (x - k);
+  }
+  return out;
+}
+
+// Les empreintes d'une musique : telle quelle, accélérée à la même hauteur (Hunter x Hunter), et accélérée plus aiguë.
+// Certains fichiers ont une seconde de vide de chaque côté des 90 s : pad.
+export function printsOf(pcm, { FP_RATE, FP_HOP, fingerprint }) {
+  const duration = pcm.length / FP_RATE;
+  const pad = duration > 91 && duration < 94 ? (duration - 90) / 2 : 0;
+  const fast = { duration: duration / FAST, pad: pad / FAST, fast: true };
+  return [
+    { words: fingerprint(pcm), duration, pad },
+    { words: fingerprint(pcm, FP_HOP * FAST), ...fast },
+    { words: fingerprint(sped(pcm)), ...fast }
+  ];
+}
+
 // undefined = pas de réponse, à redemander
 export async function fetchThemeList(malId, headers = {}) {
   try {

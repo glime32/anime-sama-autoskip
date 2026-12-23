@@ -475,7 +475,8 @@
       pathname: snapshot.pathname,
       title: snapshot.title,
       episodeIndex: nextIdx,
-      episodeLabel: snapshot.nextEpisodeLabel || `Episode ${nextIdx + 1}`
+      episodeLabel: snapshot.nextEpisodeLabel || `Episode ${nextIdx + 1}`,
+      totalEpisodes: snapshot.totalEpisodes || 0
     };
     const [resolved, tsResp] = await Promise.all([
 
@@ -793,6 +794,7 @@
           title: snapshot.title,
           episodeIndex: targetEpIdx,
           episodeLabel: snapshot.episodeLabel,
+          totalEpisodes: snapshot.totalEpisodes || 0,
           actualDuration
         }
       });

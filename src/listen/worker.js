@@ -2,7 +2,7 @@
 // Puis compare chaque épisode à ses voisins. Tourne à part, sans jamais toucher au lecteur.
 import '../timestamps/fingerprint.js';
 import { analyzeEpisode, findOpeningByTheme, IMG_FPS, IMG_SIZE } from '../timestamps/episode-analysis.js';
-import { coversEpisode, fetchThemeList } from '../timestamps/themes.js';
+import { coversEpisode, fetchThemeList, printsOf } from '../timestamps/themes.js';
 import { createDemuxer } from './demux.js';
 import { openPlaylist, readBytes } from './source.js';
 import { clear, get, put, savePrint } from './store.js';
@@ -253,14 +253,14 @@ async function themesFor(malId, episode) {
   for (const t of (saved?.list || []).filter((x) => coversEpisode(x.episodes, episode))) {
     if (out.some((x) => x.url === t.url)) continue;
     let theme = await get('themes', t.url);
-    if (!theme) {
+    if (!theme?.prints) {
       const bytes = await readBytes(t.url).catch(() => null);
       const pcm = bytes && (await decodeAudio(new Uint8Array(bytes)).catch(() => null));
       if (!pcm) continue;
-      theme = { url: t.url, words: fingerprint(pcm), duration: pcm.length / FP_RATE };
+      theme = { url: t.url, prints: printsOf(pcm, globalThis.asFingerprint) };
       await put('themes', theme);
     }
-    out.push({ kind: t.kind, slug: t.slug, ...theme });
+    for (const p of theme.prints) out.push({ kind: t.kind, slug: p.fast ? `${t.slug} ×1,04` : t.slug, url: t.url, ...p });
   }
   return out;
 }

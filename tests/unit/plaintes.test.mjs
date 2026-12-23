@@ -73,6 +73,22 @@ test('21/12 « je veux pas les trucs prochain episode » : aperçu estimé, sauf
   assert.ok(!buildPassages(S2E13, REGLAGES, { hasNext: false }).some((p) => p.kind === 'preview'));
 });
 
+test('la fiche découpée à la main se trompe : l oreille gagne si une autre base la soutient ou après 20 s reconnues', () => {
+  // Solo Leveling E4 : fiche 1:34 → 3:03, IntroDB et AniSkip 1:03 → 2:33, vrai opening 1:07 → 2:37
+  const { mergeHeard } = globalThis.asPassages;
+  const fiche = () => ({ opening: { start: 94.3, end: 183.4, source: 'anime-skip(verified)', confidence: 0.94 }, intermissions: [], meta: { animeSkipVerified: true, baseStarts: { op: [63], ed: [] } } });
+  const entendu = (heard) => ({ segs: [{ kind: 'op', start: 66.7, end: 156.7, official: 'OP1v1', ber: 0.2, heard }] });
+  const soutenu = fiche();
+  assert.equal(mergeHeard(soutenu, entendu(9)).length, 1);
+  assert.equal(soutenu.opening.start, 66.7);
+  for (const [heard, start] of [[9, 94.3], [24, 66.7]]) {
+    const seul = fiche();
+    seul.meta.baseStarts.op = [];
+    mergeHeard(seul, entendu(heard));
+    assert.equal(seul.opening.start, start);
+  }
+});
+
 test('deux bases contraires : on saute ce qu elles ont en commun, et on ne file pas au suivant s il reste quelque chose', () => {
   // S3E1 : IntroDB 21:24 → 22:54, AniSkip 21:55 → 23:50
   const ts = { duration: 1432, intermissions: [], ending: { start: 1315, end: 1430, source: 'aniskip' }, meta: { edConflictCandidates: [{ start: 1284, end: 1374 }, { start: 1315, end: 1430 }] } };

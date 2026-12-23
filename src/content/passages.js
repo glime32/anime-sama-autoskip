@@ -34,7 +34,8 @@
     // La liste officielle dit que cet épisode n'a pas le générique habituel (premier épisode, final…)
     if (m.absentThemes?.includes(theme)) return 'générique spécial';
     // L'oreille connaît cette musique : c'est elle qui dit si elle est là, dès qu'elle a entendu l'endroit
-    if (kinds.includes(theme) && until > 0) return until >= seg.start + 9 ? 'pas entendu' : 'pas encore entendu';
+    // (8 s de musique à reconnaître, et une base se trompe souvent de quelques secondes)
+    if (kinds.includes(theme) && until > 0) return until >= seg.start + 14 ? 'pas entendu' : 'pas encore entendu';
     return conflict?.length ? (common(conflict) ? 'partie commune' : 'bases contraires') : null;
   }
 
@@ -85,23 +86,28 @@
   }
 
   // Ce que l'oreille vient de reconnaître, posé dans les horaires. Renvoie ce qui a changé.
-  // Une musique officielle l'emporte, sauf très loin d'une fiche découpée à la main ou d'une musique déjà reconnue
-  // ailleurs (le même morceau peut accompagner une scène). Sinon, une base sûre reste.
+  // Une musique officielle l'emporte, sauf loin d'une musique déjà reconnue ailleurs (le même morceau peut accompagner
+  // une scène), ou loin d'une fiche découpée à la main si rien d'autre ne la soutient. Sinon, une base sûre reste.
   const FIELD = { op: 'opening', ed: 'ending', preview: 'preview' };
   function mergeHeard(ts, { segs = [], recapEnd = null, replay = null }, { recaps = true } = {}) {
     const same = (a, b) => Math.abs(a.start - b.start) < 0.5 && Math.abs(a.end - b.end) < 0.5;
-    const wins = (seg, now) => {
+    const wins = (seg, now, kind, heard) => {
       if (!now) return true;
       if (now.source === 'audio' && same(now, seg) && (now.official || !seg.official)) return false;
-      if (seg.official) return !((ts.meta?.animeSkipVerified || now.official) && Math.abs(now.start - seg.start) > 12);
+      if (seg.official) {
+        if (Math.abs(now.start - seg.start) <= 12) return true;
+        if (now.official) return false;
+        // Loin de la fiche : 20 s reconnues, ou l'accord d'une autre base
+        return !ts.meta?.animeSkipVerified || heard >= 20 || Boolean(ts.meta.baseStarts?.[kind]?.some((s) => Math.abs(s - seg.start) <= 6));
+      }
       return !now.official && (now.source === 'audio' || (now.confidence || 0) < 0.95);
     };
     const changes = [];
-    for (const { kind, start, end, official, ber } of segs) {
+    for (const { kind, start, end, official, ber, heard = 0 } of segs) {
       const seg = { start, end, source: 'audio', confidence: official ? 0.98 : 0.96, ...(official ? { official } : {}) };
       const now = kind === 'intermission' ? ts.intermissions?.[0] : ts[FIELD[kind]];
       if (kind === 'op') {
-        if (!wins(seg, now)) continue;
+        if (!wins(seg, now, kind, heard)) continue;
         if (ts.postOpRecap && Math.abs(ts.postOpRecap.start - end) > 6) ts.postOpRecap = null;
         if (ts.recap) {
           ts.recap.end = Math.min(ts.recap.end, Math.max(start, ts.recap.start));
@@ -109,7 +115,7 @@
         }
         ts.opening = seg;
       } else if (kind === 'ed') {
-        if (!wins(seg, now)) continue;
+        if (!wins(seg, now, kind, heard)) continue;
         if (ts.postCredits && ts.postCredits.start < end - 12) ts.postCredits = null;
         ts.ending = seg;
       } else if (kind === 'intermission') {

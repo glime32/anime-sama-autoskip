@@ -83,7 +83,7 @@ let prefetchChain = Promise.resolve();
 // Helium ne remet pas les scripts dans les pages déjà ouvertes : sans ça, l'épisode en cours
 // ne serait plus sauté après une mise à jour. Avant la 2.1.0, l'ancien script ne sait pas s'effacer.
 chrome.runtime.onInstalled.addListener(async ({ reason, previousVersion }) => {
-  await chrome.storage.local.remove(['as_ts_cache_v1', 'as_ts_cache_v2', 'as_recap_fp_v1', 'as_theme_fp_v1']);
+  await chrome.storage.local.remove(['as_ts_cache_v1', 'as_ts_cache_v2', 'as_ts_cache_v3', 'as_catalog_dyn_v1', 'as_recap_fp_v1', 'as_theme_fp_v1']);
   if (reason !== 'update' || (previousVersion || '').localeCompare('2.1.0', 'en', { numeric: true }) < 0) return;
   const scripts = chrome.runtime.getManifest().content_scripts;
   const host = scripts.find((c) => c.js.includes('src/content/host-controller.js'));
@@ -170,6 +170,17 @@ async function setDynamicCatalogEntry(seasonKey, ids) {
   await chrome.storage.local.set({ [STORAGE_KEYS.CATALOG_DYNAMIC]: map });
 }
 
+// Les numéros trouvés pour une saison, posés sur un de ses épisodes
+function applyDynamic(desc, dyn) {
+  const part = dyn.malParts?.find((p) => desc.episode >= p.from && desc.episode <= p.to);
+  desc.malId = part?.malId || dyn.malId || null;
+  if (part) desc.malEpisode = desc.episode - part.from + 1;
+  desc.imdbId = dyn.imdbId || null;
+  desc.animeSkipShowId = dyn.animeSkipShowId || null;
+  if (Number.isFinite(dyn.imdbSeason)) desc.imdbSeason = dyn.imdbSeason;
+  if (Number.isFinite(dyn.imdbEpisodeOffset)) desc.imdbEpisode = desc.episode + dyn.imdbEpisodeOffset;
+}
+
 async function describe(payload) {
   const settings = await getSettings();
   const descriptor = resolveEpisodeDescriptor(payload);
@@ -183,20 +194,12 @@ async function describe(payload) {
     if (!descriptor.curated) {
       let dyn = await getDynamicCatalogEntry(seasonKey);
       if (!dyn) {
-        dyn = await resolveDynamicAnimeIds(descriptor.title, descriptor.season, descriptor.partNumber, descriptor.episode);
+        dyn = await resolveDynamicAnimeIds(descriptor.title, descriptor.season, descriptor.partNumber, descriptor.episode, payload.totalEpisodes);
         if (dyn && (dyn.malId || dyn.imdbId || dyn.animeSkipShowId)) {
           await setDynamicCatalogEntry(seasonKey, dyn);
         }
       }
-      if (dyn) {
-        descriptor.malId = dyn.malId || null;
-        descriptor.imdbId = dyn.imdbId || null;
-        descriptor.animeSkipShowId = dyn.animeSkipShowId || null;
-        if (Number.isFinite(dyn.imdbSeason)) descriptor.imdbSeason = dyn.imdbSeason;
-        if (Number.isFinite(dyn.imdbEpisodeOffset)) {
-          descriptor.imdbEpisode = descriptor.episode + dyn.imdbEpisodeOffset;
-        }
-      }
+      if (dyn) applyDynamic(descriptor, dyn);
     } else if (!descriptor.animeSkipShowId) {
       let dyn = await getDynamicCatalogEntry(seasonKey);
       if (!dyn || dyn.animeSkipShowId === undefined) {
@@ -349,7 +352,7 @@ async function prefetchSeasonTimestamps({ pathname, title, totalEpisodes = 25, s
   if (!sampleDesc.curated && sampleDesc.supported) {
     dynIds = await getDynamicCatalogEntry(seasonKey);
     if (!dynIds) {
-      dynIds = await resolveDynamicAnimeIds(sampleDesc.title, sampleDesc.season, sampleDesc.partNumber, startEpisode);
+      dynIds = await resolveDynamicAnimeIds(sampleDesc.title, sampleDesc.season, sampleDesc.partNumber, startEpisode, maxEpisodes ? 0 : totalEpisodes);
       if (dynIds && (dynIds.malId || dynIds.imdbId || dynIds.animeSkipShowId)) {
         await setDynamicCatalogEntry(seasonKey, dynIds);
       }
@@ -391,15 +394,7 @@ async function prefetchSeasonTimestamps({ pathname, title, totalEpisodes = 25, s
           episodeLabel: `Episode ${ep}`
         });
         if (!desc) return null;
-        if (dynIds) {
-          desc.malId = dynIds.malId || null;
-          desc.imdbId = dynIds.imdbId || null;
-          desc.animeSkipShowId = dynIds.animeSkipShowId || null;
-          if (Number.isFinite(dynIds.imdbSeason)) desc.imdbSeason = dynIds.imdbSeason;
-          if (Number.isFinite(dynIds.imdbEpisodeOffset)) {
-            desc.imdbEpisode = desc.episode + dynIds.imdbEpisodeOffset;
-          }
-        }
+        if (dynIds) applyDynamic(desc, dynIds);
         const imdbSeason = desc.imdbSeason ?? desc.season;
         const imdbEpisode = desc.imdbEpisode ?? desc.episode;
         const malEpisode = desc.malEpisode ?? desc.episode;

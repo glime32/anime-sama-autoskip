@@ -52,16 +52,18 @@
   }
 
   // pcm : mono à FP_RATE. Renvoie un mot par trame ; 0 = trop silencieux pour servir.
-  function fingerprint(pcm) {
-    const frames = Math.max(0, Math.floor((pcm.length - FP_SIZE) / FP_HOP) + 1);
+  // hop plus grand : le même son lu plus vite, sans changer de hauteur
+  function fingerprint(pcm, hop = FP_HOP) {
+    const frames = Math.max(0, Math.floor((pcm.length - FP_SIZE) / hop) + 1);
     const out = new Uint32Array(frames);
     const re = new Float64Array(FP_SIZE);
     const im = new Float64Array(FP_SIZE);
     let prev = null;
     for (let f = 0; f < frames; f++) {
       let sum = 0;
+      const at = Math.round(f * hop);
       for (let i = 0; i < FP_SIZE; i++) {
-        const v = pcm[f * FP_HOP + i];
+        const v = pcm[at + i];
         sum += v * v;
         re[i] = v * WINDOW[i];
         im[i] = 0;

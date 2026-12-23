@@ -54,19 +54,32 @@ export function locateKnown(words, from, to, refs, duration) {
 // souvent sur la musique de l'opening.
 // slack : la recherche rapide regarde un calage sur deux, et une trame à côté coûte presque 0,1
 const OFFICIAL = { minSec: 8, maxBer: 0.27, slack: 0.08 };
+// Où une musique peut servir de générique. Une musique d'opening en fin d'épisode n'est l'ending que s'il n'y en a pas
+// d'autre et tout à la fin : plus tôt, c'est une scène forte jouée dessus.
+function placeOf(kind, start, duration, kinds) {
+  const at = start / duration;
+  if (at <= 0.5) return kind === 'op' || !kinds.has('op') ? 'op' : null;
+  if (kind === 'ed') return at >= 0.6 ? 'ed' : null;
+  return at >= 0.8 && !kinds.has('ed') ? 'ed' : null;
+}
 export function locateOfficial(words, from, to, themes, duration) {
   const a0 = frames(from);
   const window = words.subarray(a0, frames(to));
   const best = {};
+  const kinds = new Set(themes.map((t) => t.kind));
   for (const theme of themes) {
-    // Certains fichiers ont une seconde de vide de chaque côté des 90 s
-    const pad = theme.duration > 91 && theme.duration < 94 ? (theme.duration - 90) / 2 : 0;
+    // Rien à chercher là où cette musique ne peut pas être un générique
+    if (!placeOf(theme.kind, Math.max(0, from - theme.duration), duration, kinds) && !placeOf(theme.kind, to, duration, kinds)) continue;
+    const { pad = 0 } = theme;
     for (const run of findCommon(window, theme.words, OFFICIAL)) {
       const start = (a0 + run.a - run.b) / FP_FPS + pad;
-      const kind = start <= duration * 0.5 ? 'op' : start >= duration * 0.6 ? 'ed' : null;
+      const kind = placeOf(theme.kind, start, duration, kinds);
       const score = (0.5 - run.ber) * run.len;
       if (!kind || score <= (best[kind]?.score || 0)) continue;
-      best[kind] = { kind, start: round2(Math.max(0, start)), end: round2(Math.min(duration, start + theme.duration - 2 * pad)), official: theme.slug || true, ber: round2(run.ber), score };
+      best[kind] = {
+        kind, start: round2(Math.max(0, start)), end: round2(Math.min(duration, start + theme.duration - 2 * pad)),
+        official: theme.slug || true, ber: round2(run.ber), heard: round2(run.len / FP_FPS), fast: Boolean(theme.fast), score
+      };
     }
   }
   return Object.values(best).map(({ score, ...seg }) => seg);
@@ -206,8 +219,14 @@ export async function noteAudio({ seasonKey, episode, startSec, words, duration,
   const to = (at + chunk.length) / FP_FPS;
   const from = Math.max(0, startSec - LOOKBACK_SEC);
   // Les musiques officielles arrivent parfois après les premiers morceaux : on reprend alors tout ce qui a été entendu
-  const sure = official.length ? locateOfficial(rec.words, rec.withThemes ? from : 0, rec.withThemes ? to : duration, official, duration) : [];
+  // (40 s de recul : plus le morceau reconnu est long, plus on peut le croire)
+  // Une vitesse reconnue vaut pour tout l'épisode, et un opening derrière nous n'est plus à chercher
+  const op = rec.segs.find((s) => s.kind === 'op' && s.official);
+  const useful = official.filter((t) => (rec.fast === undefined || Boolean(t.fast) === rec.fast) &&
+    !(op && t.kind === 'op' && startSec > op.end && official.some((x) => x.kind === 'ed')));
+  const sure = useful.length ? locateOfficial(rec.words, rec.withThemes ? Math.max(0, to - 40) : 0, rec.withThemes ? to : duration, useful, duration) : [];
   if (official.length) rec.withThemes = true;
+  if (sure.length) rec.fast = sure[0].fast;
   const isSure = (kind) => sure.some((s) => s.kind === kind) || rec.segs.some((s) => s.kind === kind && s.official);
   const found = locateKnown(rec.words, from, to, refs, duration).filter((s) => !isSure(s.kind));
   const have = [...sure, ...trusted, ...found, ...rec.segs];

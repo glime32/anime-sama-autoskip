@@ -17,13 +17,16 @@ export async function officialFor(malId, episode) {
   const list = saved.list.filter((t) => coversEpisode(t.episodes, episode));
   const urls = [...new Set(list.map((t) => t.url))];
   const prints = [];
+  let missing = 0;
   for (const url of urls) {
-    const p = await get('themes', url);
-    if (p) prints.push({ kind: list.find((t) => t.url === url).kind, slug: list.find((t) => t.url === url).slug, words: p.words, duration: p.duration });
+    const { kind, slug } = list.find((t) => t.url === url);
+    const theme = await get('themes', url);
+    if (!theme?.prints) missing++;
+    else for (const p of theme.prints) prints.push({ kind, slug: p.fast ? `${slug} ×1,04` : slug, ...p });
   }
   const has = (l, kind) => l.some((t) => t.kind === kind);
   const result = {
-    prints, ready: prints.length === urls.length,
+    prints, ready: missing === 0,
     kinds: [...new Set(prints.map((p) => p.kind))],
     absent: ['op', 'ed'].filter((k) => has(saved.list, k) && !has(list, k))
   };

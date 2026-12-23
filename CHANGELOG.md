@@ -1,5 +1,16 @@
 # Journal
 
+## 2.5.0 · Identité · 23/12/2026
+
+### Corrigé
+- Le bon anime est trouvé d'après le nombre d'épisodes affiché par le site : Hunter x Hunter prenait la version de 1999, Sakamoto Days une saison pas encore sortie. Ils n'avaient donc ni base ni musique.
+- Saisons que MyAnimeList coupe en deux (Sakamoto Days, Spy x Family, Mushoku Tensei, Re:Zero) : la deuxième moitié a maintenant ses horaires et ses musiques.
+- Fiche Anime-Skip fausse (Solo Leveling E4, 27 s de retard) : la musique l'emporte quand une autre base la soutient ou qu'elle est reconnue sur 20 s.
+- Une musique d'opening jouée sur une scène de fin n'est plus prise pour l'ending.
+
+### Nouveau
+- Épisodes en version 25 images/s, 4 % plus rapides (Hunter x Hunter) : leurs musiques sont reconnues aussi.
+
 ## 2.4.1 · Calage · 23/12/2026
 
 ### Corrigé

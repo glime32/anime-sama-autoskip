@@ -777,11 +777,14 @@ export function fuseTimestamps({
 
   // Honor persisted audio-verified timestamps (already aligned to real stream timeline)
   if (audioVerified && typeof audioVerified === 'object') {
-    // La musique officielle l'emporte sur tout, sauf très loin d'une fiche découpée à la main
-    const better = (heard, base) => (heard.official
-      ? !(asTimeline?.isRichVerified && base && Math.abs(heard.start - base.start) > 12)
-      : !(base?.confidence >= 0.95));
-    if (audioVerified.op && better(audioVerified.op, finalOpening) && isValidOp(audioVerified.op, duration)) {
+    // La musique officielle l'emporte sur tout. Très loin d'une fiche découpée à la main, il lui faut 20 s reconnues
+    // ou l'accord d'une autre base (Solo Leveling E4 : la fiche avait 27 s de retard).
+    const better = (heard, base, others) => {
+      if (!heard.official) return !(base?.confidence >= 0.95);
+      const far = asTimeline?.isRichVerified && base && Math.abs(heard.start - base.start) > 12;
+      return !far || heard.heard >= 20 || others.some((s) => s && Math.abs(s.start - heard.start) <= 6);
+    };
+    if (audioVerified.op && better(audioVerified.op, finalOpening, [opCandidates.introdb, opCandidates.aniskip]) && isValidOp(audioVerified.op, duration)) {
       finalOpening = {
         start: round2(audioVerified.op.start),
         end: round2(audioVerified.op.end),
@@ -791,7 +794,7 @@ export function fuseTimestamps({
       };
       finalOpConflicts = [];
     }
-    if (audioVerified.ed && better(audioVerified.ed, finalEnding) && isValidEd(audioVerified.ed, duration)) {
+    if (audioVerified.ed && better(audioVerified.ed, finalEnding, [edCandidates.introdb, edCandidates.aniskip]) && isValidEd(audioVerified.ed, duration)) {
       finalEnding = {
         start: round2(audioVerified.ed.start),
         end: Math.min(duration, round2(audioVerified.ed.end)),
@@ -845,6 +848,11 @@ export function fuseTimestamps({
       candidateMidSplits,
       opConflictCandidates: finalOpConflicts,
       edConflictCandidates: finalEdConflicts,
+      // Débuts donnés par IntroDB et AniSkip : un deuxième avis pour ce que l'oreille reconnaît
+      baseStarts: {
+        op: [opCandidates.introdb, opCandidates.aniskip].filter(Boolean).map((s) => round2(s.start)),
+        ed: [edCandidates.introdb, edCandidates.aniskip].filter(Boolean).map((s) => round2(s.start))
+      },
       sourcesPresent: [
         introDb ? 'introdb' : null,
         aniSkip ? 'aniskip' : null,

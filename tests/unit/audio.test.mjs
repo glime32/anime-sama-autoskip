@@ -13,6 +13,7 @@ globalThis.chrome = {
 };
 
 const { noteAudio, findReplay, locateOfficial } = await import('../../src/timestamps/audio-segments.js');
+const { FAST, printsOf, sped } = await import('../../src/timestamps/themes.js');
 const { FP_RATE, FP_FPS, fingerprint, findCommon } = globalThis.asFingerprint;
 
 function noise(seed) {
@@ -97,12 +98,31 @@ test('musique officielle : trouvée quel que soit le calage, opening au début, 
   const official = [{ kind: 'op', slug: 'OP1v1', duration: 60, words: fingerprint(song) }];
   for (const at of [31, 31.013, 31.027, 31.05, 231.04]) {
     const words = episode(300, 5, [[at, song]], 0.6);
-    const [seg] = locateOfficial(words, 0, 300, official, 300);
+    const [seg] = locateOfficial(words, 0, 300, official.map((t) => ({ ...t, kind: at < 100 ? 'op' : 'ed' })), 300);
     assert.ok(seg, `rien à ${at}`);
     assert.equal(seg.kind, at < 100 ? 'op' : 'ed');
     assert.ok(Math.abs(seg.start - at) < 0.15 && Math.abs(seg.end - at - 60) < 0.15, `${seg.start}→${seg.end}`);
   }
   assert.deepEqual(locateOfficial(episode(300, 6, []), 0, 300, official, 300), []);
+});
+
+test('épisode en version 25 images/s : la musique y va 4 % plus vite, elle est reconnue quand même', () => {
+  const song = music(60, 23);
+  const official = printsOf(song, globalThis.asFingerprint).map((p) => ({ kind: 'op', slug: p.fast ? 'OP1v1 ×1,04' : 'OP1v1', ...p }));
+  const [seg] = locateOfficial(episode(300, 11, [[40, sped(song)]]), 0, 300, official, 300);
+  assert.equal(seg.official, 'OP1v1 ×1,04');
+  assert.ok(Math.abs(seg.start - 40) < 0.15 && Math.abs(seg.end - 40 - 60 / FAST) < 0.2, `${seg.start}→${seg.end}`);
+});
+
+test('la musique de l opening sur une scène de fin d épisode n est pas un ending', () => {
+  const op = music(60, 24);
+  const ed = music(60, 25);
+  const [a, b] = [['op', op], ['ed', ed]].map(([kind, pcm]) => ({ kind, slug: kind, duration: 60, words: fingerprint(pcm) }));
+  const finale = episode(300, 12, [[200, op]]);
+  assert.deepEqual(locateOfficial(finale, 0, 300, [a, b], 300), []);
+  assert.deepEqual(locateOfficial(finale, 0, 300, [a], 300), [], 'trop tôt pour un générique de fin');
+  // Premier épisode qui finit sur l'opening, sans ending à lui
+  assert.equal(locateOfficial(episode(300, 13, [[241, op.subarray(0, 58 * FP_RATE)]]), 0, 300, [a], 300)[0].kind, 'ed');
 });
 
 test('musiques officielles arrivées après coup : ce qui a déjà défilé est réécouté', async () => {

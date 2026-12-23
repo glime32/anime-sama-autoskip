@@ -64,11 +64,21 @@ const BOUTONS = `(() => {
   };
 })()`;
 
+// Par le lecteur, comme un vrai clic : lancée directement, la vidéo ne garde que quelques secondes de réserve
+const LANCER = `(() => {
+  const v = document.querySelector('video');
+  if (!v) return;
+  v.muted = true;
+  const jw = window.jwplayer?.();
+  if (jw?.getState && jw.getState() !== 'playing') jw.play(true);
+  else if (v.paused) v.play().catch(() => {});
+})()`;
+
 async function pret() {
   for (let i = 0; i < 100; i++) {
     const l = await lecteur();
     if (l && (await js(l, `document.querySelector('video')?.readyState >= 1`))) return l;
-    if (l) await js(l, `void document.querySelector('video')?.play()?.catch(() => {})`);
+    if (l) await js(l, LANCER);
     await attendre(400);
   }
   return null;
@@ -92,7 +102,7 @@ async function choisir(ep) {
 async function regarder(position, duree) {
   let l = await pret();
   if (!l) return dire('le lecteur ne répond pas');
-  await js(l, `${SUIVI}; (() => { const v = document.querySelector('video'); v.muted = true; v.play().catch(() => {}); })()`);
+  await js(l, `${SUIVI}; ${LANCER}`);
   if (position) {
     await attendre(1500);
     await js(l, `document.querySelector('video').currentTime = ${position}`);

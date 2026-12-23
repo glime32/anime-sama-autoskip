@@ -170,44 +170,65 @@ export function selectAnimeSkipEpisode(episodes, { season, episode, absoluteEpis
   return best;
 }
 
-async function queryAniList(search) {
-  const data = await fetchJsonWithTimeout(
+const MEDIA_FIELDS = 'idMal format status episodes popularity seasonYear title { romaji english }';
+const SERIES = ['TV', 'TV_SHORT', 'ONA'];
+
+async function askAniList(query, variables) {
+  const answer = await fetchJsonWithTimeout(
     'https://graphql.anilist.co',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        query: `
-          query($s: String) {
-            Page(perPage: 8) {
-              media(search: $s, type: ANIME, format: TV) {
-                id
-                idMal
-                episodes
-                popularity
-                seasonYear
-                title { romaji english }
-              }
-            }
-          }
-        `,
-        variables: { s: search }
-      })
-    },
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query, variables }) },
     5000
   );
-  return data?.data?.Page?.media || [];
+  return answer?.data || null;
 }
 
-function pickBestAniListCandidate(mediaList, targetTitle, minEpisode = 1) {
+// ONA compris : les séries sorties directement en streaming (Sakamoto Days) ne sont pas « TV »
+async function queryAniList(search) {
+  const data = await askAniList(
+    `query($s: String) { Page(perPage: 10) { media(search: $s, type: ANIME, format_in: [${SERIES}]) { ${MEDIA_FIELDS} } } }`,
+    { s: search }
+  );
+  return data?.Page?.media || [];
+}
+
+async function sequelOf(idMal) {
+  const data = await askAniList(
+    `query($id: Int) { Media(idMal: $id, type: ANIME) { relations { edges { relationType node { type ${MEDIA_FIELDS} } } } } }`,
+    { id: idMal }
+  );
+  return (data?.Media?.relations?.edges || [])
+    .filter((e) => e.relationType === 'SEQUEL' && e.node.type === 'ANIME' && SERIES.includes(e.node.format) && e.node.idMal && e.node.episodes && e.node.status !== 'NOT_YET_RELEASED')
+    .map((e) => e.node)[0] || null;
+}
+
+// Une saison du site en couvre parfois deux chez MyAnimeList (Sakamoto Days : 11 + 11). total : épisodes affichés par le site.
+export async function splitSeason(first, total, next = sequelOf) {
+  if (!first?.idMal || !first.episodes || !total || total < first.episodes + 3) return null;
+  const parts = [{ malId: first.idMal, from: 1, to: first.episodes }];
+  let m = first;
+  while (parts.length < 4) {
+    const { to } = parts[parts.length - 1];
+    m = total >= to + 3 ? await next(m.idMal) : null;
+    // Deux épisodes de marge pour les spéciaux ; au-delà, cette suite est une autre saison du site
+    if (!m || to + m.episodes > total + 2) break;
+    parts.push({ malId: m.idMal, from: to + 1, to: to + m.episodes });
+  }
+  return parts.length > 1 ? parts : null;
+}
+
+const SEQUEL_TITLE = /\b(2nd|3rd|[4-9]th|second|third|final) season\b|\bseason [2-9]\b|\b(part|cour) [2-9]\b| [2-9]$| i{2,3}$/;
+
+export function pickBestAniListCandidate(mediaList, targetTitle, minEpisode = 1, total = 0) {
   if (!Array.isArray(mediaList) || mediaList.length === 0) return null;
   const normTarget = (targetTitle || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   let best = null;
   let bestScore = -Infinity;
 
   for (const m of mediaList) {
-    if (!m?.idMal) continue;
+    if (!m?.idMal || m.status === 'NOT_YET_RELEASED') continue;
     let score = Math.log10((m.popularity || 1) + 1) * 120;
+    // Le nombre d'épisodes affiché par le site est le meilleur juge (Hunter x Hunter : 148, pas 62)
+    if (total && m.episodes) score += Math.abs(m.episodes - total) <= 1 ? 700 : 0;
     // Strongly prefer entries whose episode count actually covers the current episode (fixes HxH 2011 vs 1999!)
     if (m.episodes == null || m.episodes >= minEpisode) {
       score += 2000;
@@ -218,13 +239,14 @@ function pickBestAniListCandidate(mediaList, targetTitle, minEpisode = 1) {
     const eng = (m.title?.english || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
     if (rom === normTarget || eng === normTarget) score += 400;
     else if (rom.includes(normTarget) || eng.includes(normTarget)) score += 150;
+    if (!SEQUEL_TITLE.test(normTarget) && (SEQUEL_TITLE.test(rom) || SEQUEL_TITLE.test(eng))) score -= 500;
 
     if (score > bestScore) {
       bestScore = score;
       best = m;
     }
   }
-  return best || mediaList[0];
+  return best;
 }
 
 /**
@@ -289,7 +311,7 @@ export async function searchAnimeSkipShowId(title, season = 1) {
  * Uses AniList GraphQL (ranked by episode count + popularity, with base-title fallback for arc-split
  * long-running anime like One Piece / Bleach / Naruto / HxH) + Yuna Relations (MAL -> IMDB) + Anime-Skip + Jikan fallback.
  */
-export async function resolveDynamicAnimeIds(title, season = 1, partNumber = null, targetEpisode = 1) {
+export async function resolveDynamicAnimeIds(title, season = 1, partNumber = null, targetEpisode = 1, total = 0) {
   if (!title) return null;
 
   const queries = [];
@@ -308,6 +330,7 @@ export async function resolveDynamicAnimeIds(title, season = 1, partNumber = nul
   }
 
   let malId = null;
+  let malParts = null;
   let matchedByBaseFallback = false;
   let prevPartEpisodes = 0;
 
@@ -315,10 +338,11 @@ export async function resolveDynamicAnimeIds(title, season = 1, partNumber = nul
   for (let i = 0; i < queries.length; i++) {
     const q = queries[i];
     const media = await queryAniList(q);
-    const picked = pickBestAniListCandidate(media, q, targetEpisode);
+    const picked = pickBestAniListCandidate(media, q, targetEpisode, total);
     if (picked?.idMal) {
       // If we queried "Title Season N" (season > 1), reject if AniList returned Season 1 with low ep count when base title is long-running
       malId = picked.idMal;
+      if (!partNumber) malParts = await splitSeason(picked, total);
       matchedByBaseFallback = season > 1 && q === title;
       break;
     }
@@ -354,6 +378,7 @@ export async function resolveDynamicAnimeIds(title, season = 1, partNumber = nul
 
   return {
     malId,
+    malParts,
     imdbId,
     animeSkipShowId,
     // For continuous long-running shows that fell back to base title on saisonN, IMDB uses Season 1 + absolute episode

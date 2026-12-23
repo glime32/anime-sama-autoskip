@@ -35,9 +35,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
 export const STORAGE_KEYS = Object.freeze({
   SETTINGS: 'as_settings_v1',
   PLAYER_PREFS: 'as_player_prefs_v1',
-  TIMESTAMP_CACHE: 'as_ts_cache_v3',
+  TIMESTAMP_CACHE: 'as_ts_cache_v4',
   SEASON_OFFSETS: 'as_season_offsets_v1',
-  CATALOG_DYNAMIC: 'as_catalog_dyn_v1',
+  CATALOG_DYNAMIC: 'as_catalog_dyn_v2',
   SESSION_STATE: 'as_session_state_v1'
 });
 
