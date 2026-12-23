@@ -73,14 +73,17 @@
       if (!Number.isFinite(start) || !Number.isFinite(end) || end - start < 2 || mode === 'off') return;
       out.push({ id: `${kind}:${out.filter((p) => p.kind === kind).length}`, kind, start, end, mode: mode || 'auto', ...extra });
     };
-    if (ts.recap) add('recap', ts.recap.start, ts.recap.mergesIntoOp && opening ? opening.start : ts.recap.end, settings.skipRecap);
+    // Un résumé, une scène rejouée : jamais sauté d'office sans preuve. Les mêmes images portent parfois un autre dialogue, et
+    // une base se trompe (3x19, 23/12 : des scènes perdues). Manquer une scène est bien pire que revoir dix secondes.
+    const recapMode = (seg) => (seg.proven || settings.skipRecap === 'off' ? settings.skipRecap : 'button');
+    if (ts.recap) add('recap', ts.recap.start, ts.recap.mergesIntoOp && opening ? opening.start : ts.recap.end, recapMode(ts.recap));
     if (opening) add('opening', opening.start, opening.end, modeOf('opening', settings.skipOpening), { doubt: doubts.opening, exact: Boolean(opening.official) });
-    if (ts.postOpRecap) add('post-op-recap', ts.postOpRecap.start, ts.postOpRecap.end, settings.skipRecap);
+    if (ts.postOpRecap) add('post-op-recap', ts.postOpRecap.start, ts.postOpRecap.end, recapMode(ts.postOpRecap));
     for (const m of ts.intermissions || []) {
       // Bords connus à l'image près, mais dans une autre copie de l'épisode, parfois décalée d'une image : on part deux
       // images avant le carton et on arrive une image après
       add('intermission', m.start, m.end + (m.sharp ? 0.04 : 0), settings.skipIntermission, { exact: m.source === 'audio', lead: m.sharp ? 0.1 : LEAD });
-      if (m.recapEnd) add('replay', m.end, m.recapEnd, settings.skipRecap);
+      if (m.recapEnd) add('replay', m.end, m.recapEnd, recapMode(m));
     }
     if (ending) add('ending', ending.start, ending.end, modeOf('ending', settings.skipEnding), { scene, doubt: doubts.ending, exact: Boolean(ending.official) });
     // Aperçu seulement estimé (série connue, 30 s avant la fin) : il n'y en a pas au dernier épisode

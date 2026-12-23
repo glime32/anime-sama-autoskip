@@ -16,7 +16,7 @@ function jouer(lire, ts, scene, options = {}) {
 }
 
 // S2E9 : opening 0:26 → 1:57, résumé jusqu'à 3:05
-const S2E9 = { recap: { start: 0, end: 26.5, mergesIntoOp: true }, opening: { start: 26.5, end: 117.1, confidence: 0.97 }, postOpRecap: { start: 117.1, end: 185 } };
+const S2E9 = { recap: { start: 0, end: 26.5, mergesIntoOp: true, proven: true }, opening: { start: 26.5, end: 117.1, confidence: 0.97 }, postOpRecap: { start: 117.1, end: 185, proven: true } };
 // S2E22 : ending 20:29 → 21:59, puis une scène, puis l'aperçu
 const S2E22 = { ending: { start: 1229.5, end: 1319.5, confidence: 0.97 }, postCredits: { start: 1319.5, end: 1400, explicit: true }, preview: { start: 1400, end: 1430 } };
 

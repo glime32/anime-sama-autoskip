@@ -1,4 +1,4 @@
-// Passage à la saison suivante, sans rien toucher : le banc ne lance pas la lecture à la place de l'extension, et le
+// Passage à la suite (saison suivante, ou épisode suivant si ce n'est pas le dernier), sans rien toucher : le banc ne lance pas la lecture à la place de l'extension, et le
 // navigateur garde sa vraie règle de lecture automatique.
 //   node tests/e2e/saison.mjs my-hero-academia/saison2 25 1392 [--plein] [--sortir] [--lecteur Uqload] [--limite 110]
 //   --plein : en plein écran ; --sortir : le quitte 12 s après le passage ; --image f.png : la page, puis ses boutons
@@ -57,8 +57,11 @@ try {
   // Son seul geste à lui : lancer cet épisode-ci
   await h.cdp('Runtime.evaluate', { userGesture: true, expression: `(() => { const j = window.jwplayer?.(); document.querySelector('video').muted = true; j?.play ? j.play(true) : document.querySelector('video').play(); })()` }, l);
   for (let i = 0; i < 40 && !(await js(l, `document.querySelector('video').readyState >= 3 && document.querySelector('video').duration > 300`)); i++) await attendre(300);
+  // Un déplacement par script juste après un saut (résumé, opening) serait défait : on attend que ça se calme
+  await attendre(6000);
   if (plein) {
-    await h.cdp('Runtime.evaluate', { userGesture: true, awaitPromise: true, expression: `document.querySelector('.ct-lecteur').requestFullscreen()` }, page);
+    const r = await h.cdp('Runtime.evaluate', { userGesture: true, awaitPromise: true, returnByValue: true, expression: `document.querySelector('.ct-lecteur').requestFullscreen().then(() => 'oui', (e) => e.message)` }, page);
+    dire('plein écran :', r?.result?.value);
     await attendre(600);
   }
   dire('départ', JSON.stringify(await etat()));

@@ -1,5 +1,11 @@
 # Journal
 
+## 2.6.2 · Résumés jamais d'office · 23/12/2026
+
+### Corrigé
+- Les résumés, avant ou après l'opening, et les scènes rejouées ne sont plus sautés d'office : un bouton les propose. Au 3x19, 39 s étaient sautées pour 24 s d'images déjà vues, dont une partie avec un autre dialogue ; au 3x18, sur la foi d'une base seule. Openings, eyecatchs et endings ne changent pas.
+- 4x19 : l'aperçu mesuré partait 36 s trop tôt et aurait coupé la dernière scène.
+
 ## 2.6.1 · Clavier · 23/12/2026
 
 ### Corrigé

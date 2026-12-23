@@ -33,7 +33,7 @@ function seance(ts, { obeit = () => true, reglages = REGLAGES, suite = true } = 
   return s;
 }
 
-const S2E9 = mesure({ recap: { start: 0, end: 26.5, mergesIntoOp: true }, opening: { start: 26.5, end: 117.1 }, postOpRecap: { start: 117.1, end: 185 }, intermissions: [{ start: 696.9, end: 704.9 }], ending: { start: 1310.5, end: 1400.3 }, preview: { start: 1400.3, end: 1430 } });
+const S2E9 = mesure({ recap: { start: 0, end: 26.5, mergesIntoOp: true, proven: true }, opening: { start: 26.5, end: 117.1 }, postOpRecap: { start: 117.1, end: 185, proven: true }, intermissions: [{ start: 696.9, end: 704.9 }], ending: { start: 1310.5, end: 1400.3 }, preview: { start: 1400.3, end: 1430 } });
 
 test('20/12 « sa a skip que 1min30 alors qu il fallait plus » : opening et résumé qui suit en un saut', () => {
   const s = seance(S2E9).lire(300);
@@ -42,7 +42,7 @@ test('20/12 « sa a skip que 1min30 alors qu il fallait plus » : opening et ré
 });
 
 test('21/12 « sa a skip le resumé mais pas l op » : le résumé qui touche l opening emporte l opening', () => {
-  const s = seance(mesure({ recap: { start: 0, end: 41.9, mergesIntoOp: true }, opening: { start: 41.9, end: 132 } })).lire(200);
+  const s = seance(mesure({ recap: { start: 0, end: 41.9, mergesIntoOp: true, proven: true }, opening: { start: 41.9, end: 132 } })).lire(200);
   assert.deepEqual(s.faits, [[0, 132]]);
 });
 
@@ -52,8 +52,16 @@ test('20/12 « ca commence par l opening mais sa a skip que 1min en disant resum
   assert.equal(s.annonces[0], 'Opening passé');
 });
 
+test('23/12 « tu ma fais loupé plein de scene » (3x18, 3x19) : un résumé sans preuve n est jamais sauté d office', () => {
+  const ts = mesure({ recap: { start: 0, end: 20.2, mergesIntoOp: true }, opening: { start: 20.2, end: 110 }, postOpRecap: { start: 110, end: 149.5 }, intermissions: [{ start: 772.2, end: 780.2, recapEnd: 790 }] });
+  const s = seance(ts).lire(900);
+  assert.deepEqual(s.faits, [[20, 110], [772, 780]]);
+  const modes = Object.fromEntries(globalThis.asPassages.buildPassages(ts, REGLAGES).map((p) => [p.kind, p.mode]));
+  assert.deepEqual([modes.recap, modes['post-op-recap'], modes.replay, modes.opening], ['button', 'button', 'button', 'auto']);
+});
+
 test('21/12 eyecatch : sauté, et la scène rejouée derrière aussi', () => {
-  const s = seance(mesure({ intermissions: [{ start: 613.8, end: 621.8, recapEnd: 635 }] })).lire(700);
+  const s = seance(mesure({ intermissions: [{ start: 613.8, end: 621.8, recapEnd: 635, proven: true }] })).lire(700);
   assert.deepEqual(s.faits, [[614, 635]]);
   assert.equal(s.annonces[0], 'Eyecatch et scène rejouée passés');
 });

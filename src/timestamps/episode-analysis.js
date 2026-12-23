@@ -429,19 +429,29 @@ export function analyzeEpisode(ep, neighbours, { themes = [], known = {} } = {})
   const replay = eyecatch
     ? seenSpan(ep, [{ ep, from: Math.max(0, eyecatch.start - 60), to: eyecatch.start - 0.5 }], eyecatch.end, eyecatch.end + 60, { anchored: true, minSeen: 3 })
     : null;
-  return { op, ed, eyecatch, replay, recaps, preview: usualLength(findPreview(ep, neighbours, next, ed, known), ep, neighbours, ed, known) };
+  return { op, ed, eyecatch, replay, recaps, preview: usualLength(findPreview(ep, neighbours, next, ed, known), ep, neighbours, next, ed, known) };
 }
 
 // Dans une saison, l'aperçu dure toujours pareil. Trouvé 10 s trop tard, il montre le début du prochain épisode (3x05) ;
-// trop tôt, il coupe la dernière scène, que l'épisode suivant rejoue (3x18). Deux voisins d'accord sur sa longueur
-// l'emportent ; les plus longs ne comptent pas quand il se colle à l'ending.
-function usualLength(preview, ep, neighbours, ed, known) {
-  if (!preview) return null;
+// trop tôt, il coupe la dernière scène, que l'épisode suivant rejoue (3x18, et 36 s au 4x19). Deux voisins d'accord sur
+// sa longueur l'emportent : toujours pour le retarder, mais pas pour l'avancer de plus de 20 s.
+function usualLength(preview, ep, neighbours, next, ed, known) {
   const lengths = neighbours.flatMap((n) => (known[n.episode]?.preview ? [n.duration - known[n.episode].preview.start] : []));
   const usual = lengths.map((l) => lengths.filter((x) => near(x, l, 2.5))).sort((a, b) => b.length - a.length)[0] || [];
   if (usual.length < 2) return preview;
-  const start = Math.max(ed ? ed.end : 0, ep.duration - median(usual));
-  return near(start, preview.start, 2.5) || Math.abs(start - preview.start) > 20 ? preview : { ...preview, start: round2(start), by: 'voisins' };
+  const least = ed ? ed.end : 0;
+  let start = Math.max(least, ep.duration - median(usual));
+  // Rien trouvé, mais il reste après l'ending juste la place de l'aperçu (5x08)
+  if (!preview) return ed && next && near(start, least, 1) ? { start: round2(least), end: round2(ep.duration), votes: 2, by: 'voisins' } : null;
+  if (preview.start - start > 20) return preview;
+  const close = near(start, preview.start, 2.5);
+  if (close) start = Math.min(start, preview.start);
+  // Chez les voisins, l'ending déborde parfois sur la carte « Prochain épisode » : elle se retrouve à la même distance de
+  // la fin (4x19, 5x01)
+  const card = (t) => neighbours.filter((n) => sameImage(ep, t, n, t + n.duration - ep.duration) === true).length > 1;
+  const edge = start;
+  for (let k = 0; k < 6 && start - 0.5 >= least && card(start - 0.5); k++) start -= 0.5;
+  return close && start === edge ? preview : { ...preview, start: round2(start), by: 'voisins' };
 }
 
 // Fin d'épisode. L'aperçu montre des images que l'épisode suivant contient, ou commence par un carton commun
