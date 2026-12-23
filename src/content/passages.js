@@ -28,14 +28,19 @@
   function doubt(kind, seg, ts, { kinds = [], until = 0, waiting = false } = {}) {
     const m = ts.meta || {};
     if (seg.overStory) return 'sur une scène';
-    if (m.analysed || m.animeSkipVerified || seg.source === 'audio') return null;
-    if (waiting) return 'attente';
+    if (m.analysed || seg.source === 'audio') return null;
     const [theme, conflict] = kind === 'opening' ? ['op', m.opConflictCandidates] : ['ed', m.edConflictCandidates];
+    // Une fiche découpée à la main se trompe rarement, mais elle se trompe (Mushoku Tensei E3, 95 s) : il lui faut
+    // l'accord d'une autre base, ou celui de l'oreille
+    const checked = m.animeSkipVerified;
+    if (checked && m.baseStarts?.[theme]?.some((s) => Math.abs(s - seg.start) <= 6)) return null;
+    if (waiting && !checked) return 'attente';
     // La liste officielle dit que cet épisode n'a pas le générique habituel (premier épisode, final…)
-    if (m.absentThemes?.includes(theme)) return 'générique spécial';
+    if (m.absentThemes?.includes(theme)) return checked ? null : 'générique spécial';
     // L'oreille connaît cette musique : c'est elle qui dit si elle est là, dès qu'elle a entendu l'endroit
     // (8 s de musique à reconnaître, et une base se trompe souvent de quelques secondes)
     if (kinds.includes(theme) && until > 0) return until >= seg.start + 14 ? 'pas entendu' : 'pas encore entendu';
+    if (checked) return null;
     return conflict?.length ? (common(conflict) ? 'partie commune' : 'bases contraires') : null;
   }
 

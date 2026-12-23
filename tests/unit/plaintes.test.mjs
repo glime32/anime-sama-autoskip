@@ -89,6 +89,16 @@ test('la fiche découpée à la main se trompe : l oreille gagne si une autre ba
   }
 });
 
+test('Mushoku Tensei E3 : une fiche seule contre l oreille ne fait pas sauter 95 s d histoire', () => {
+  const ts = (baseStarts) => ({ duration: 1421, intermissions: [], opening: { start: 31.1, end: 128, source: 'anime-skip(verified)', confidence: 0.94 }, meta: { animeSkipVerified: true, baseStarts: { op: baseStarts, ed: [] } } });
+  const mode = (t, ear) => buildPassages(t, REGLAGES, ear).find((p) => p.kind === 'opening')?.mode || 'rien';
+  const oreille = (until) => ({ kinds: ['op'], until });
+  assert.equal(mode(ts([126]), oreille(30)), 'rien', 'on attend l oreille');
+  assert.equal(mode(ts([126]), oreille(60)), 'button', 'pas entendu');
+  assert.equal(mode(ts([32]), oreille(60)), 'auto', 'une autre base est d accord');
+  assert.equal(mode(ts([126]), {}), 'auto', 'sans oreille, la fiche reste le meilleur avis');
+});
+
 test('deux bases contraires : on saute ce qu elles ont en commun, et on ne file pas au suivant s il reste quelque chose', () => {
   // S3E1 : IntroDB 21:24 → 22:54, AniSkip 21:55 → 23:50
   const ts = { duration: 1432, intermissions: [], ending: { start: 1315, end: 1430, source: 'aniskip' }, meta: { edConflictCandidates: [{ start: 1284, end: 1374 }, { start: 1315, end: 1430 }] } };

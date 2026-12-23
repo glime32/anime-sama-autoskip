@@ -1,5 +1,10 @@
 # Journal
 
+## 2.5.2 · Deux avis · 23/12/2026
+
+### Corrigé
+- Une fiche Anime-Skip peut se tromper toute seule (Mushoku Tensei E3 : 95 s d'histoire prises pour l'opening). Quand la musique officielle est connue, il lui faut l'accord d'une autre base ou de l'oreille ; sinon, un bouton.
+
 ## 2.5.1 · VOE · 23/12/2026
 
 ### Corrigé
