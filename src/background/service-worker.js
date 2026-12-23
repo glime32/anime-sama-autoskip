@@ -140,7 +140,9 @@ async function hear(payload) {
   const found = await noteAudio({ ...payload, official });
   const key = `${seasonKey}:e${episode}`;
   for (const { kind, ...seg } of found.segs) {
-    await saveAudioVerifiedSegment(key, kind, { ...seg, source: 'audio', confidence: seg.official ? 0.98 : 0.96 });
+    const isNew = await saveAudioVerifiedSegment(key, kind, { ...seg, source: 'audio', confidence: seg.official ? 0.98 : 0.96 });
+    // L'opening entendu recale toute la fiche de l'épisode : la page reprend ses horaires
+    if (isNew && seg.official && kind === 'op' && listenKey) tellTabs(listenKey, episode);
   }
   return found;
 }

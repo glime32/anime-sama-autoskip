@@ -82,9 +82,9 @@ export function parseAnimeSkipTimeline(episode, actualDuration) {
     if (candidateOffset > 0) {
       const diffRaw = Math.abs(baseDuration - actualDuration);
       const diffShifted = Math.abs((baseDuration - candidateOffset) - actualDuration);
-      // Anime-Sama mirrors strip Crunchyroll's 8.6s leading Branding card -> always strip explicit Branding
-      // unless actualDuration is clearly longer by >= branding length (meaning local video kept branding)
-      if (isExplicitBranding && (diffShifted <= diffRaw || actualDuration <= baseDuration + 25)) {
+      // Les lecteurs n'ont pas le logo de 8,6 s de Crunchyroll, on le retire de la fiche. Sauf si elle dure déjà
+      // autant que l'épisode (MHA S6E3 à E5) : ses horaires sont alors ceux du lecteur.
+      if (isExplicitBranding && diffRaw >= 3 && (diffShifted <= diffRaw || actualDuration <= baseDuration + 25)) {
         brandingOffset = candidateOffset;
       } else if (!isExplicitBranding && diffShifted + 1.5 < diffRaw) {
         brandingOffset = candidateOffset;
@@ -488,6 +488,13 @@ export function fuseTimestamps({
       if (Math.abs(edDelta - rawDelta) > 1 && Math.abs(edDelta) < Math.abs(rawDelta)) anchorDelta = round2(edDelta);
     }
   }
+  // L'opening entendu donne le vrai calage de toute la fiche (eyecatch, résumé, aperçu), si elle lui donne la même longueur
+  const heardOp = audioVerified?.op?.official ? audioVerified.op : null;
+  if (heardOp && asTimeline?.intro) {
+    const atStart = heardOp.start - asTimeline.intro.start;
+    const atEnd = heardOp.end - asTimeline.intro.end;
+    if (Math.abs(atStart - atEnd) < 1.5 && Math.abs(atStart) <= 15) anchorDelta = round2((atStart + atEnd) / 2);
+  }
   const alignedAs = asTimeline
     ? {
         recap: shiftSeg(asTimeline.recap, anchorDelta, duration),
@@ -779,7 +786,8 @@ export function fuseTimestamps({
         start: round2(audioVerified.op.start),
         end: round2(audioVerified.op.end),
         source: audioVerified.op.source || 'audio',
-        confidence: Number(audioVerified.op.confidence) || 0.96
+        confidence: Number(audioVerified.op.confidence) || 0.96,
+        ...(audioVerified.op.official ? { official: audioVerified.op.official } : {})
       };
       finalOpConflicts = [];
     }
@@ -788,7 +796,8 @@ export function fuseTimestamps({
         start: round2(audioVerified.ed.start),
         end: Math.min(duration, round2(audioVerified.ed.end)),
         source: audioVerified.ed.source || 'audio',
-        confidence: Number(audioVerified.ed.confidence) || 0.96
+        confidence: Number(audioVerified.ed.confidence) || 0.96,
+        ...(audioVerified.ed.official ? { official: audioVerified.ed.official } : {})
       };
       finalEdConflicts = [];
     }

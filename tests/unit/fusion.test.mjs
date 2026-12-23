@@ -569,3 +569,35 @@ test('DB conflict prior, New Intro/Credits tagging, and persisted audioVerified 
   assert.equal(newThemeFused.opening.isNewTheme, true);
   assert.equal(newThemeFused.ending.isNewTheme, true);
 });
+
+const s6e3 = resolveEpisodeDescriptor({ pathname: '/catalogue/my-hero-academia/saison6/vostfr/', episodeIndex: 2, episodeLabel: 'Episode 3' });
+const ficheS6E3 = {
+  baseDuration: 1430,
+  timestamps: [[0, 'Branding'], [8.6, 'Canon'], [105, 'Intro'], [195, 'Canon'], [777, 'Transition'], [785, 'Recap'], [793, 'Canon'], [1310, 'Credits'], [1400, 'Preview']]
+    .map(([at, name]) => ({ at, type: { name } }))
+};
+
+test('MHA S6E3 : une fiche aussi longue que l épisode garde ses horaires, logo compris', () => {
+  const ts = fuseTimestamps({ actualDuration: 1430, descriptor: s6e3, animeSkipEpisode: ficheS6E3 });
+  assert.equal(ts.opening.start, 105);
+  assert.equal(ts.intermissions[0].start, 777);
+  assert.equal(ts.ending.start, 1310);
+});
+
+test('l opening entendu recale toute la fiche', () => {
+  const ts = fuseTimestamps({
+    actualDuration: 1430, descriptor: s6e3, animeSkipEpisode: ficheS6E3,
+    audioVerified: { op: { start: 109.2, end: 199.2, source: 'audio', confidence: 0.98, official: 'OP1v1' } }
+  });
+  assert.equal(ts.opening.start, 109.2);
+  assert.equal(ts.opening.official, 'OP1v1');
+  assert.ok(Math.abs(ts.intermissions[0].start - 781.2) < 0.1);
+});
+
+test('IntroDB recopié d AniSkip au centième près ne vaut pas deux avis', () => {
+  const op = (start) => ({ introDb: { intro: { start_sec: start, end_sec: start + 90, submission_count: 1 } }, aniSkip: [{ skipType: 'op', interval: { startTime: 84.814, endTime: 174.814 }, episodeLength: 1430 }] });
+  const copie = fuseTimestamps({ actualDuration: 1430, descriptor: s6e3, ...op(84.814) }).opening;
+  const avis = fuseTimestamps({ actualDuration: 1430, descriptor: s6e3, ...op(85.9) }).opening;
+  assert.ok(copie.confidence < 0.9, `copie : ${copie.confidence}`);
+  assert.ok(avis.confidence > 0.95, `deux avis : ${avis.confidence}`);
+});

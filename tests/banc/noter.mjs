@@ -39,7 +39,7 @@ function basesDe(serie, ep) {
 // Les sauts que ferait le lecteur avec ces horaires (mêmes règles que player-controller.js)
 function sauts(ts, duree) {
   if (globalThis.asPassages) {
-    return globalThis.asPassages.buildPassages(ts, reglages, ts.oreille).filter((p) => p.mode === 'auto')
+    return globalThis.asPassages.buildPassages(ts, reglages, { ...ts.oreille, hasNext: true }).filter((p) => p.mode === 'auto')
       .map((p) => ({ type: TYPE[p.kind], start: p.start, end: p.kind === 'ending' && !p.scene ? duree : p.stop }));
   }
   const l = [];

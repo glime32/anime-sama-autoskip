@@ -1,5 +1,13 @@
 # Journal
 
+## 2.4.1 · Calage · 23/12/2026
+
+### Corrigé
+- Fiches Anime-Skip aussi longues que l'épisode (MHA S6E3 à E5) : leurs horaires étaient avancés de 8,6 s, eyecatch compris.
+- L'opening entendu recale maintenant toute la fiche de l'épisode : eyecatch, résumé, aperçu.
+- Aperçu « prochain épisode » absent des bases (MHA S2E13) : passé de nouveau, sauf au dernier épisode.
+- 1,3 s d'opening pouvait rester après un rafraîchissement des horaires.
+
 ## 2.4.0 · Musique · 23/12/2026
 
 ### Nouveau

@@ -73,7 +73,8 @@
       if (m.recapEnd) add('replay', m.end, m.recapEnd, settings.skipRecap);
     }
     if (ending) add('ending', ending.start, ending.end, modeOf('ending', settings.skipEnding), { scene, doubt: doubts.ending, exact: Boolean(ending.official) });
-    if (ts.preview && !ts.preview.estimated) add('preview', ts.preview.start, ts.duration || ts.preview.end, settings.skipEnding);
+    // Aperçu seulement estimé (série connue, 30 s avant la fin) : il n'y en a pas au dernier épisode
+    if (ts.preview && (!ts.preview.estimated || ear?.hasNext)) add('preview', ts.preview.start, ts.duration || ts.preview.end, settings.skipEnding);
     out.sort((a, b) => a.start - b.start);
     out.forEach((p, i) => {
       const next = out[i + 1];

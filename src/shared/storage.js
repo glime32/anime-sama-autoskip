@@ -54,6 +54,8 @@ export async function saveAudioVerifiedSegment(cacheKey, kind, segment) {
   const res = await chrome.storage.local.get(STORAGE_KEYS.TIMESTAMP_CACHE);
   const cache = res[STORAGE_KEYS.TIMESTAMP_CACHE] || {};
   const existing = cache[cacheKey] || { cachedAt: Date.now(), data: {} };
+  const old = existing.data?.audioVerified?.[kind];
+  if (old && Math.abs(old.start - segment.start) < 0.3 && Boolean(old.official) === Boolean(segment.official)) return false;
   const nextData = {
     ...(existing.data || {}),
     audioVerified: {
@@ -63,6 +65,7 @@ export async function saveAudioVerifiedSegment(cacheKey, kind, segment) {
   };
   cache[cacheKey] = { cachedAt: Date.now(), data: nextData };
   await chrome.storage.local.set({ [STORAGE_KEYS.TIMESTAMP_CACHE]: cache });
+  return true;
 }
 
 export async function setCachedTimestampsBatch(entries) {

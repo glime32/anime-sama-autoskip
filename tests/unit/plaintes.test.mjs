@@ -67,6 +67,12 @@ test('21/12 « CT LA FIN DE L EPISODE POURTANT SA A PAS SKIP » : ending, scène
   assert.ok(Math.abs(s.suivant.t - 1400) < 0.5);
 });
 
+test('21/12 « je veux pas les trucs prochain episode » : aperçu estimé, sauf au dernier épisode', () => {
+  const S2E13 = { duration: 1430, intermissions: [], ending: { start: 1260.9, end: 1351.2, confidence: 0.99 }, postCredits: { start: 1351.2, end: null }, preview: { start: 1400, end: 1430, estimated: true }, meta: { animeSkipVerified: true } };
+  assert.ok(buildPassages(S2E13, REGLAGES, { hasNext: true }).some((p) => p.kind === 'preview'));
+  assert.ok(!buildPassages(S2E13, REGLAGES, { hasNext: false }).some((p) => p.kind === 'preview'));
+});
+
 test('deux bases contraires : on saute ce qu elles ont en commun, et on ne file pas au suivant s il reste quelque chose', () => {
   // S3E1 : IntroDB 21:24 → 22:54, AniSkip 21:55 → 23:50
   const ts = { duration: 1432, intermissions: [], ending: { start: 1315, end: 1430, source: 'aniskip' }, meta: { edConflictCandidates: [{ start: 1284, end: 1374 }, { start: 1315, end: 1430 }] } };

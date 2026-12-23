@@ -168,7 +168,7 @@
 
   function currentPassages() {
     if (!state.settings?.enabled) return [];
-    return buildPassages(state.timestamps, state.settings, { kinds: state.audioKinds, until: heardUntil, waiting: waitingForBase() });
+    return buildPassages(state.timestamps, state.settings, { kinds: state.audioKinds, until: heardUntil, waiting: waitingForBase(), hasNext: state.hasNextEpisode });
   }
 
   let described = '';
