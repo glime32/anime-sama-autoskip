@@ -36,6 +36,11 @@ export function decide({ found, base: told, duration }) {
   const b = (s) => (check.valid ? moved(s, check.shift) : null);
 
   const theme = (kind, mine, theirs) => {
+    if (mine?.overStory) {
+      const c = { ...seg(mine, 'ecoute', 0.9), overStory: true };
+      say(kind, c, 'musique officielle, mais sur d’autres images que les voisins : pas sauté d’office');
+      return c;
+    }
     if (mine) {
       const agrees = theirs && (near(mine.start, theirs.start, 6) || near(mine.end, theirs.end, 4));
       const sure = mine.theme || mine.votes >= 2 || agrees;
@@ -134,10 +139,14 @@ export function decide({ found, base: told, duration }) {
     }
   }
 
+  // Morceaux répétés, prouvés par l'image et le son (tests/banc/repetes.mjs) : ep et at disent où est l'original
+  const proven = [['start', 'recap'], ['afterOp', 'post-op-recap'], ['replay', 'replay']]
+    .flatMap(([zone, kind]) => (found.repeats?.[zone] || []).map((r) => ({ kind, start: r.start, end: r.end, from: r.from })));
+
   // Un générique venu d'une base seule reste jugé comme en direct (passages.js) : ses rivales restent donc visibles
   const rivals = (list) => (list || []).map((s) => (check.valid ? moved(s, check.shift) : s));
   return {
-    duration: round2(duration), recap, opening, postOpRecap, intermissions, ending, postCredits, preview,
+    duration: round2(duration), recap, opening, postOpRecap, intermissions, ending, postCredits, preview, repeats: proven,
     meta: {
       ...(base.meta || {}), analysed: true, baseValid: check.valid, baseShift: round2(check.shift),
       opConflictCandidates: rivals(base.meta?.opConflictCandidates), edConflictCandidates: rivals(base.meta?.edConflictCandidates)

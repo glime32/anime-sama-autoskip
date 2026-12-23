@@ -18,6 +18,9 @@
   // Une fin donnée par une base et pas mesurée est souvent en retard de 1 à 3 s : on s'arrête avant
   const CAUTION = 1.5;
 
+  // Entre deux morceaux répétés, il y a de la scène neuve : un saut ne passe jamais par-dessus
+  const REPEATS = new Set(['recap', 'post-op-recap', 'replay']);
+
   const NAMES = {
     recap: 'Résumé', opening: 'Opening', 'post-op-recap': 'Résumé', intermission: 'Eyecatch', replay: 'Scène rejouée', ending: 'Ending'
   };
@@ -75,15 +78,21 @@
     };
     // Un résumé, une scène rejouée : jamais sauté d'office sans preuve. Les mêmes images portent parfois un autre dialogue, et
     // une base se trompe (3x19, 23/12 : des scènes perdues). Manquer une scène est bien pire que revoir dix secondes.
-    const recapMode = (seg) => (seg.proven || settings.skipRecap === 'off' ? settings.skipRecap : 'button');
-    if (ts.recap) add('recap', ts.recap.start, ts.recap.mergesIntoOp && opening ? opening.start : ts.recap.end, recapMode(ts.recap));
+    const wrong = new Set(ts.meta?.wrong || []);
+    const recapMode = (seg, kind) => ((seg.proven && !wrong.has(kind)) || settings.skipRecap === 'off' ? settings.skipRecap : 'button');
+    // Morceaux prouvés, même image et même son, dont il a vraiment regardé l'original : eux seuls sont sautés d'office
+    const repeats = (kind) => (wrong.has(kind) ? [] : (ts.repeats || []).filter((r) => r.kind === kind && r.seen));
+    const addRepeats = (kind) => repeats(kind).forEach((r) => add(kind, r.start, r.end, settings.skipRecap, { lead: 0 }));
+    for (const kind of REPEATS) addRepeats(kind);
+    const bare = (kind) => !repeats(kind).length;
+    if (ts.recap && bare('recap')) add('recap', ts.recap.start, ts.recap.mergesIntoOp && opening ? opening.start : ts.recap.end, recapMode(ts.recap, 'recap'));
     if (opening) add('opening', opening.start, opening.end, modeOf('opening', settings.skipOpening), { doubt: doubts.opening, exact: Boolean(opening.official) });
-    if (ts.postOpRecap) add('post-op-recap', ts.postOpRecap.start, ts.postOpRecap.end, recapMode(ts.postOpRecap));
+    if (ts.postOpRecap && bare('post-op-recap')) add('post-op-recap', ts.postOpRecap.start, ts.postOpRecap.end, recapMode(ts.postOpRecap, 'post-op-recap'));
     for (const m of ts.intermissions || []) {
       // Bords connus à l'image près, mais dans une autre copie de l'épisode, parfois décalée d'une image : on part deux
       // images avant le carton et on arrive une image après
-      add('intermission', m.start, m.end + (m.sharp ? 0.04 : 0), settings.skipIntermission, { exact: m.source === 'audio', lead: m.sharp ? 0.1 : LEAD });
-      if (m.recapEnd) add('replay', m.end, m.recapEnd, recapMode(m));
+      add('intermission', m.start, m.end + (m.sharp ? 0.04 : 0), wrong.has('intermission') && settings.skipIntermission === 'auto' ? 'button' : settings.skipIntermission, { exact: m.source === 'audio', lead: m.sharp ? 0.1 : LEAD });
+      if (m.recapEnd && bare('replay')) add('replay', m.end, m.recapEnd, recapMode(m, 'replay'));
     }
     if (ending) add('ending', ending.start, ending.end, modeOf('ending', settings.skipEnding), { scene, doubt: doubts.ending, exact: Boolean(ending.official) });
     // Aperçu seulement estimé (série connue, 30 s avant la fin) : il n'y en a pas au dernier épisode
@@ -160,7 +169,13 @@
   function landing(passages) {
     const list = passages.filter((p) => p.mode === 'auto' && p.kind !== 'ending' && p.kind !== 'preview');
     let start = 0;
-    for (const p of list) if (p.start <= (start ? start + JOIN : 5) && p.stop > start) start = p.stop;
+    let last = null;
+    for (const p of list) {
+      const gap = REPEATS.has(p.kind) || REPEATS.has(last?.kind) ? 0.6 : JOIN;
+      if (p.start > (start ? start + gap : REPEATS.has(p.kind) ? 0.6 : 5) || p.stop <= start) continue;
+      start = p.stop;
+      last = p;
+    }
     let next = 0;
     for (const p of list) {
       if (p.start <= start || p.start > 300) continue;
@@ -212,7 +227,8 @@
       if (first.kind === 'ending') return { list, to };
       for (const p of passages) {
         if (p.start <= first.start || p === first || p.kind === 'ending' || p.kind === 'preview') continue;
-        if (p.mode !== 'auto' || stateOf(p).phase !== 'armed' || p.start > to + JOIN) continue;
+        const gap = REPEATS.has(p.kind) || REPEATS.has(list.at(-1).kind) ? 0.6 : JOIN;
+        if (p.mode !== 'auto' || stateOf(p).phase !== 'armed' || p.start > to + gap) continue;
         if (p.stop > to) { list.push(p); to = p.stop; }
       }
       return { list, to };
@@ -329,12 +345,15 @@
         lastTick = null;
         left = false;
         chosen = to;
+        // Revenir dans un passage qu'on vient de sauter : le saut était faux
+        const undone = to < from ? passages.filter((p) => stateOf(p).phase === 'done' && to >= p.start - 0.5 && to < p.end - 1) : [];
         const blocked = blockAround(to);
         for (const p of passages) {
           const s = stateOf(p);
           if (!blocked.includes(p) && p.start - 0.5 > to && s.watched < 3) s.phase = 'armed';
         }
         hooks.log('geste', { de: from, vers: to, ne_saute_plus: blocked.map((p) => p.kind) });
+        if (undone.length) hooks.wrong?.(undone);
         prompt(null);
       },
 

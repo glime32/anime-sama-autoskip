@@ -39,6 +39,8 @@
     PREPARE: 'AS_PREPARE',
     HOLD: 'AS_HOLD',
     PROBE: 'AS_PROBE',
+    WATCHED: 'AS_WATCHED',
+    WRONG: 'AS_WRONG',
     DECIDED: 'AS_DECIDED',
     SAVE_SEASON_OFFSET: 'AS_SAVE_SEASON_OFFSET',
     UPDATE_TAB_STATUS: 'AS_UPDATE_TAB_STATUS',
@@ -1336,6 +1338,13 @@
 
       case 'PLAYER_SICK': {
         startRescue({ ...payload, quiet: true });
+        break;
+      }
+
+      case 'WATCHED':
+      case 'SKIP_WRONG': {
+        // Le lecteur dit l'épisode lui-même : à la fin, la page est peut-être déjà passée au suivant
+        if (payload?.listenKey) sendRuntime({ type: event === 'WATCHED' ? MSG.WATCHED : MSG.WRONG, ...payload });
         break;
       }
 

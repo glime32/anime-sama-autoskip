@@ -176,16 +176,30 @@ function clusters(votes, tol) {
   return groups.sort((x, y) => y.length - x.length);
 }
 
+// Cet instant montre-t-il la même image que chez les voisins, au même moment de la musique ? null : on ne sait pas
+const verdictOf = (ep, same) => (t) => {
+  const votes = same.map((r) => sameImage(ep, t, r.other, t - r.shift));
+  const yes = votes.filter((v) => v === true).length;
+  const no = votes.filter((v) => v === false).length;
+  return yes > no ? true : no > yes ? false : null;
+};
+// La musique de l'ending jouée par-dessus une scène (6x25 : l'épilogue, puis un autre générique) : rien à sauter d'office
+function onStory(ep, start, end, same) {
+  const verdict = verdictOf(ep, same);
+  let [yes, no] = [0, 0];
+  for (let t = start + 3; t < end - 3; t += 2) {
+    const v = verdict(t);
+    if (v === true) yes++;
+    else if (v === false) no++;
+  }
+  return no >= 10 && yes < no * 0.25;
+}
+
 // Les images disent les vrais bords de l'ending. Il commence parfois sous la dernière scène : on attend la première image
 // que les voisins montrent au même moment. Et la sienne reste parfois 2 s de plus que la musique (Dandadan).
 function byPicture(ep, start, end, same) {
   if (same.length < 2) return { start, end };
-  const verdict = (t) => {
-    const votes = same.map((r) => sameImage(ep, t, r.other, t - r.shift));
-    const yes = votes.filter((v) => v === true).length;
-    const no = votes.filter((v) => v === false).length;
-    return yes > no ? true : no > yes ? false : null;
-  };
+  const verdict = verdictOf(ep, same);
   let last = end;
   while (last < end + 5 && verdict(last)) last = Math.round(last * IMG_FPS + 1) / IMG_FPS;
   let first = start;
@@ -206,7 +220,7 @@ function findTheme(kind, ep, neighbours, runs, official) {
       return said.length > 1 && Math.max(...said) - Math.min(...said) <= 1 ? round2(median(said)) : sure[edge];
     };
     const [start, end] = [closer('start', 6), closer('end', 5)];
-    return { ...(kind === 'ed' ? byPicture(ep, start, end, same) : { start, end }), votes: 1, ber: sure.ber, theme: true };
+    return { ...(kind === 'ed' ? byPicture(ep, start, end, same) : { start, end }), votes: 1, ber: sure.ber, theme: true, ...(kind === 'ed' && onStory(ep, start, end, same) ? { overStory: true } : {}) };
   }
   const [lo, hi] = kind === 'op' ? [0, 0.6] : [0.55, 1];
   const inZone = (s) => s.start >= ep.duration * lo - 1 && s.start <= ep.duration * hi;

@@ -16,6 +16,7 @@ function seance(ts, { obeit = () => true, reglages = REGLAGES, suite = true } = 
     landed: (x) => { s.faits.push([Math.round(x.from), Math.round(x.at)]); s.annonces.push(labelOf(x.passages)); },
     next: (raison, t) => { s.suivant = { raison, t }; },
     prompt: (p) => { s.affiche = p?.kind || null; },
+    wrong: (l) => { s.faux = l.map((p) => p.kind); },
     log: (type, detail) => s.journal.push({ type, ...detail })
   }, () => horloge);
   skipper.reset(buildPassages(ts, reglages));
@@ -58,6 +59,29 @@ test('23/12 « tu ma fais loupé plein de scene » (3x18, 3x19) : un résumé sa
   assert.deepEqual(s.faits, [[20, 110], [772, 780]]);
   const modes = Object.fromEntries(globalThis.asPassages.buildPassages(ts, REGLAGES).map((p) => [p.kind, p.mode]));
   assert.deepEqual([modes.recap, modes['post-op-recap'], modes.replay, modes.opening], ['button', 'button', 'button', 'auto']);
+});
+
+const repete = (kind, start, end, seen = true) => ({ kind, start, end, seen, from: { ep: 18, at: 1362 } });
+
+test('morceaux répétés et prouvés : sautés un par un, jamais la scène neuve entre eux', () => {
+  const s = seance(mesure({ opening: { start: 0, end: 90 }, repeats: [repete('post-op-recap', 90.2, 100), repete('post-op-recap', 103, 112), repete('post-op-recap', 112.4, 120)] })).lire(200);
+  assert.deepEqual(s.faits, [[0, 100], [103, 120]]);
+});
+
+test('3x19 : la répétition d une scène qu il n a pas vue (panne au 3x18) n est pas sautée d office', () => {
+  const ts = mesure({ opening: { start: 20, end: 110 }, postOpRecap: { start: 110, end: 149.5 }, repeats: [repete('post-op-recap', 117, 149, false)] });
+  assert.deepEqual(seance(ts).lire(200).faits, [[20, 110]]);
+});
+
+test('23/12 23 h 12 : il revient dans un résumé sauté → ce saut est noté faux, et n est plus fait', () => {
+  const ts = mesure({ opening: { start: 20, end: 110 }, repeats: [repete('post-op-recap', 110, 149.5)] });
+  const s = seance(ts).lire(160);
+  assert.deepEqual(s.faits, [[20, 150]]);
+  s.aller(111);
+  s.lire(200);
+  assert.deepEqual(s.faux, ['post-op-recap']);
+  assert.equal(s.faits.length, 1);
+  assert.deepEqual(seance({ ...ts, meta: { ...ts.meta, wrong: ['post-op-recap'] } }).lire(200).faits, [[20, 110]]);
 });
 
 test('21/12 eyecatch : sauté, et la scène rejouée derrière aussi', () => {

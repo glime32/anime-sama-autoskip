@@ -1,5 +1,15 @@
 # Journal
 
+## 2.6.4 · Prouvé et déjà vu · 23/12/2026
+
+### Changé
+- Un résumé n'est sauté d'office que pour les morceaux où l'image et le son sont retrouvés ensemble dans un des quatre épisodes d'avant, demi-seconde par demi-seconde, le son comparé onde contre onde. Jamais les trous entre eux, et seulement si l'original a vraiment été regardé : au 3x19, la scène répétée était la fin du 3x18, qu'une panne avait cachée.
+- Revenir en arrière dans un passage qui vient d'être sauté le note comme faux : il ne se saute plus dans cet épisode, ni dans le suivant si c'est un résumé.
+
+### Nouveau
+- Saisons 4 et 5 de My Hero Academia livrées mesurées ; saison 3 remesurée avec tous ses génériques officiels.
+- Un ending joué par-dessus une scène (6x25) n'est plus sauté d'office : ses images ne sont pas celles des autres épisodes.
+
 ## 2.6.3 · Secours · 23/12/2026
 
 ### Nouveau

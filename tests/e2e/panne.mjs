@@ -6,6 +6,7 @@
 //   refus : le serveur de l'épisode en cours tombe (502) pendant que la réserve joue encore, lien neuf compris (3x18, 23/12)
 //   perime : longue pause, puis reprise avec un lien périmé ; la playlist répond, les morceaux non (403)
 //   aucune : rien n'est cassé, pour comparer
+//   --vus 5:0-20 : fait comme s'il avait regardé ce morceau de l'épisode 5 (une répétition n'est sautée que si l'original est vu)
 import path from 'node:path';
 import { attendre, ouvrirHelium } from '../banc/helium.mjs';
 
@@ -16,6 +17,7 @@ const panne = option('--panne', 'aucune');
 const lecteur = option('--lecteur', 'Vidmoly');
 const limiteSec = Number(option('--limite', 110));
 const plein = drapeau('--plein');
+const vus = option('--vus', null);
 const [chemin, ep, position, langue = 'vostfr'] = args;
 
 const debut = Date.now();
@@ -129,6 +131,12 @@ try {
   prets = true;
   casse = null;
   morts.clear();
+  if (vus) {
+    const [n, de, a] = vus.split(/[:-]/).map(Number);
+    let sw = null;
+    for (let i = 0; i < 10 && !sw; i++) { sw = (await h.cibles()).find((c) => c.type === 'service_worker' && c.url.includes('service-worker')); if (!sw) await attendre(300); }
+    dire('déjà vus :', await js(await h.entrer(sw), `chrome.storage.local.get(null).then(async (o) => { const k = Object.keys(o).find((x) => x.startsWith('as_vus_v1:')); if (!k) return 'aucune clé'; o[k][${n}] = [[${de}, ${a}]]; await chrome.storage.local.set({ [k]: o[k] }); return k + ' ' + JSON.stringify(o[k]); })`));
+  }
   await js(l, `document.querySelector('video').currentTime = ${position}`);
   dire('départ', JSON.stringify(await etat()));
   if (panne === 'coupe') { await attendre(4000); coupe = true; dire('lien coupé'); await js(l, `document.querySelector('video').currentTime += 60`); }

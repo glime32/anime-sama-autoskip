@@ -32,6 +32,23 @@ test('saison 3 : la carte « Prochain épisode » arrive à 23:20, l aperçu ne 
   }
 });
 
+test('4x19 et 5x01 : la scène après le générique est gardée jusqu à la carte « Prochain épisode »', () => {
+  const [s4, s5] = ['38408.json', '41587.json'].map((f) => lire(f).episodes);
+  assert.ok(Math.abs(s4[19].found.preview.start - 1400.1) < 0.6 && s4[19].found.ed.end < 1365, JSON.stringify(s4[19].found.preview));
+  assert.ok(Math.abs(s5[1].found.preview.start - 1400.1) < 0.6, JSON.stringify(s5[1].found.preview));
+});
+
+test('saisons livrées : aucun résumé sauté d office tant que l original n a pas été vu', () => {
+  for (const f of fs.readdirSync(dossier)) {
+    for (const [n, m] of Object.entries(lire(f).episodes)) {
+      const ts = decide({ found: m.found, base: { recap: { start: 0, end: 60 }, postOpRecap: { start: m.found.op?.end ?? 0, end: (m.found.op?.end ?? 0) + 45 }, intermissions: [], meta: {} }, duration: m.duration });
+      const l = globalThis.asPassages.buildPassages(ts, REGLAGES).filter((p) => ['recap', 'post-op-recap', 'replay'].includes(p.kind) && p.mode === 'auto');
+      assert.deepEqual(l, [], `${f} épisode ${n}`);
+      for (const r of ts.repeats) assert.ok(r.end - r.start >= 4 && r.from.ep <= Number(n), `${f} épisode ${n}`);
+    }
+  }
+});
+
 test('épisode ou anime pas mesuré, autre langue d une autre durée : rien', async () => {
   assert.equal(await measuredFor(36456, 99, 'vostfr'), null);
   assert.equal(await measuredFor(1, 1, 'vostfr'), null);

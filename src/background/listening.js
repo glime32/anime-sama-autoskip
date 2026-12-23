@@ -128,6 +128,6 @@ export function shiftTimestamps(ts, d) {
   const move = (s) => s && { ...s, start: Math.max(0, s.start + d), end: s.end == null ? s.end : s.end + d, ...(s.recapEnd ? { recapEnd: s.recapEnd + d } : {}) };
   return {
     ...ts, recap: move(ts.recap), opening: move(ts.opening), postOpRecap: move(ts.postOpRecap), ending: move(ts.ending),
-    postCredits: move(ts.postCredits), preview: move(ts.preview), intermissions: ts.intermissions.map(move), meta: { ...ts.meta, shift: d }
+    postCredits: move(ts.postCredits), preview: move(ts.preview), intermissions: ts.intermissions.map(move), repeats: ts.repeats?.map(move), meta: { ...ts.meta, shift: d }
   };
 }

@@ -34,6 +34,7 @@ import {
 import { measuredFor } from './measured.js';
 import { mayListen } from './network.js';
 import { mayAsk, officialFor } from './official.js';
+import { applyWatched, noteWatched, noteWrong } from './watched.js';
 import { noteAudio, clearAudio, seasonKinds } from '../timestamps/audio-segments.js';
 
 // Per-tab live status persisted in chrome.storage.session so MV3 service-worker sleep never wipes it
@@ -312,6 +313,7 @@ async function fetchAndFuseForEpisode(payload) {
     startThemes({ type: 'themes', malId: descriptor.malId, episodes: [malEpisode, malEpisode + 1], listenKey, episode: descriptor.episode });
   }
   fused.meta.absentThemes = official?.absent || [];
+  await applyWatched(fused, listenKey, descriptor.episode);
   if (actualDuration) noteDecision(descriptor, fused);
 
   return {
@@ -521,6 +523,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const stop = AbortSignal.timeout(5000);
         const http = await fetch(msg.url, { headers: { Range: 'bytes=0-1' }, credentials: 'omit', cache: 'no-store', signal: stop }).then((r) => { r.body?.cancel(); return r.status; }, () => 0);
         sendResponse({ ok: true, http });
+        break;
+      }
+
+      case MSG.WATCHED: {
+        await noteWatched(msg);
+        sendResponse({ ok: true });
+        break;
+      }
+
+      case MSG.WRONG: {
+        await noteWrong(msg);
+        sendResponse({ ok: true });
         break;
       }
 

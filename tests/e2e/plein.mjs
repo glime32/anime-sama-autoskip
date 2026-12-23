@@ -117,8 +117,15 @@ try {
     await js(page, `document.getElementById('playerDF').scrollIntoView({ block: 'center' })`);
     await attendre(5600);
     let attendu = false;
-    for (const geste of ['bouton', 'f', 'bouton', 'bouton', 'f', 'bouton']) {
-      if (geste === 'f') await touche('f'); else await bouton();
+    // « tenue » : la touche F gardée une demi-seconde, le clavier la répète
+    const tenue = async () => {
+      const f = { key: 'f', code: 'KeyF', windowsVirtualKeyCode: 70, text: 'f' };
+      await cdp('Input.dispatchKeyEvent', { type: 'keyDown', ...f }, page);
+      for (let i = 0; i < 5; i++) { await attendre(60); await cdp('Input.dispatchKeyEvent', { type: 'keyDown', autoRepeat: true, ...f }, page); }
+      await cdp('Input.dispatchKeyEvent', { type: 'keyUp', ...f, text: undefined }, page);
+    };
+    for (const geste of ['bouton', 'f', 'bouton', 'bouton', 'f', 'bouton', 'tenue']) {
+      if (geste === 'f') await touche('f'); else if (geste === 'tenue') await tenue(); else await bouton();
       attendu = !attendu;
       await attendre(2600);
       const vrai = await est();

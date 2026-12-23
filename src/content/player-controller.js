@@ -216,6 +216,12 @@
       toMain('HIDE_CONTROLS', {});
     },
     next: (reason) => nextEpisode(reason),
+    wrong(passages) {
+      const kinds = [...new Set(passages.map((p) => p.kind))];
+      log('saut_faux', { passages: kinds, retour: video?.currentTime }, 'alerte');
+      const d = state.descriptor;
+      if (d?.listenKey) toHost('SKIP_WRONG', { listenKey: d.listenKey, episode: d.episode, kinds });
+    },
     prompt(p) {
       if (p) toHost('SHOW_SKIP_PROMPT', { id: p.id, label: `Passer : ${labelOf([p]).replace(/ passée?$/, '').toLowerCase()}` });
       else toHost('HIDE_SKIP_PROMPT', {});
@@ -262,6 +268,7 @@
   function nextEpisode(reason) {
     if (leaving || preloading) return;
     leaving = true;
+    sendSeen();
     log('suite_demandee', { raison: reason });
     toHost('REQUEST_NEXT_EPISODE', { reason, at: video?.currentTime });
   }
@@ -306,6 +313,23 @@
     toHost('TRIGGER_PRELOAD_NEXT', {});
   }
 
+  // Ce qu'il regarde vraiment, envoyé toutes les 15 s et quand il s'arrête : on ne saute une répétition que s'il a vu l'original
+  let seen = [];
+  let seenSent = 0;
+  function noteSeen(from, to) {
+    const last = seen.at(-1);
+    if (last && from - last[1] < 1) last[1] = to;
+    else seen.push([from, to]);
+    if (performance.now() - seenSent > 15000) sendSeen();
+  }
+  function sendSeen() {
+    seenSent = performance.now();
+    const d = state.descriptor;
+    if (!seen.length || !d?.listenKey) return;
+    toHost('WATCHED', { listenKey: d.listenKey, episode: d.episode, ranges: seen.map(([a, b]) => [Math.round(a), Math.round(b)]).filter(([a, b]) => b > a) });
+    seen = [[seen.at(-1)[1], seen.at(-1)[1]]];
+  }
+
   let slow = 0;
   let aimed = null;
   function tick() {
@@ -321,7 +345,10 @@
       if (!skipper.pending) return;
     }
     if (!video.seeking) {
-      if (previousTick !== null && t > previousTick && t - previousTick < 1.5) progress += t - previousTick;
+      if (previousTick !== null && t > previousTick && t - previousTick < 1.5) {
+        progress += t - previousTick;
+        noteSeen(previousTick, t);
+      }
       previousTick = t;
       steady = t;
     }
@@ -340,6 +367,7 @@
   function newEpisode(index) {
     if (index === null || index === episodeIndex) return;
     const first = episodeIndex === null;
+    seen = [];
     episodeIndex = index;
     if (first) return;
     startOver();
@@ -483,7 +511,8 @@
   }
   function startPreloadClock() {
     if (!preloading || warm.timer) return;
-    // Rien du tout au bout de 9 s : le serveur se tait (3x18), et le lecteur renoncera. Sans réserve au bout de 25 s : pareil.
+    // Rien du tout au bout de 13 s : le serveur se tait (3x18), et le lecteur, qui renonce à 10 s, n'a rien dit. Sans réserve
+    // au bout de 29 s : pareil.
     warm.timer = later(() => {
       if (!preloading || warm.ready) return;
       if (!video?.readyState) return giveUp('muet');
@@ -493,7 +522,7 @@
         if (video.readyState >= 2 && ahead >= 2 && Math.abs(video.currentTime - startPoint()) < 8) readyToSwap({ bufferedAhead: round(ahead), fallbackTimeout: true });
         else giveUp('sans_reserve', { reserve: ahead, etat: video.readyState });
       }, 16000);
-    }, 9000);
+    }, 13000);
     const beat = every(() => (preloading ? drivePreload() : clearInterval(beat)), 700);
   }
 
@@ -556,6 +585,7 @@
       if (preloading) return;
       log('pause');
       // Un lecteur qui lâche se met aussi en pause : ce n'est pas lui
+      sendSeen();
       later(() => { if (v.paused && !broken) wantsPlay = false; }, 400);
     });
     listen(v, 'play', () => {
