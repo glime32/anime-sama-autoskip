@@ -112,6 +112,22 @@
     emitToController('SITE_INTRO_STATE', { active: false });
   });
 
+  // Certains lecteurs (VOE) redonnent des jetons neufs à chaque lecture de la playlist : le même morceau change
+  // d'adresse. On le reconnaît à son chemin, et on reprend les jetons du lecteur, sinon ce qu'on met au chaud ne sert à rien.
+  const pathOf = (url) => { try { return new URL(url).pathname; } catch { return url; } };
+  let distinctPaths = false;
+  function segmentIndex(url) {
+    const exact = hlsSegments.findIndex((s) => s.url === url);
+    if (exact >= 0 || !distinctPaths) return exact;
+    const path = pathOf(url);
+    const idx = hlsSegments.findIndex((s) => s.path === path);
+    if (idx < 0) return idx;
+    const theirs = new URL(url);
+    const { search } = new URL(hlsSegments[idx].url);
+    if (hlsSegments.every((s) => s.url.endsWith(search))) for (const s of hlsSegments) s.url = theirs.origin + s.path + theirs.search;
+    return idx;
+  }
+
   // --- Passive HLS .m3u8 playlist observation (read-only, never alters responses!) ---
   function parseMediaPlaylist(text, playlistUrl) {
     if (!text || !text.includes('#EXTINF:')) return;
@@ -119,37 +135,94 @@
     const segs = [];
     let cursor = 0;
     let pendingDur = null;
+    let header = null;
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
       if (!line) continue;
-      if (line.startsWith('#EXTINF:')) {
+      if (line.startsWith('#EXT-X-MAP:')) {
+        try { header = new URL(line.match(/URI="([^"]+)"/)[1], playlistUrl).href; } catch {}
+      } else if (line.startsWith('#EXTINF:')) {
         const m = line.match(/^#EXTINF:([\d.]+)/);
         pendingDur = m ? parseFloat(m[1]) : null;
       } else if (!line.startsWith('#') && pendingDur !== null) {
         try {
           const absUrl = new URL(line, playlistUrl).href;
-          segs.push({ url: absUrl, start: cursor, end: cursor + pendingDur, duration: pendingDur });
+          segs.push({ url: absUrl, path: pathOf(absUrl), start: cursor, end: cursor + pendingDur, duration: pendingDur });
           cursor += pendingDur;
         } catch {}
         pendingDur = null;
       }
     }
 
-    if (segs.length > 5) {
-      // Changement de qualité : même épisode, même horloge. Le calage n'est refait que pour une autre vidéo.
-      if (Math.abs(cursor - playlistLength) > 5) ptsBase = null;
-      playlistLength = cursor;
-      hlsSegments = segs;
-      heardSegments.clear();
-      realStarts.clear();
-      lastPcm = null;
-      if (pendingPrefetch !== null) {
-        const queued = pendingPrefetch;
-        pendingPrefetch = null;
-        prefetchSegmentsAt(queued);
-      }
+    if (segs.length <= 5) return;
+    if (header) openMp4(segs, cursor, header);
+    else useSegments(segs, cursor);
+  }
+
+  function useSegments(segs, length) {
+    // Changement de qualité : même épisode, même horloge. Le calage n'est refait que pour une autre vidéo.
+    if (Math.abs(length - playlistLength) > 5) ptsBase = null;
+    playlistLength = length;
+    hlsSegments = segs;
+    distinctPaths = new Set(segs.map((s) => s.path)).size === segs.length;
+    heardSegments.clear();
+    realStarts.clear();
+    if (!sound) lastPcm = null;
+    if (pendingPrefetch !== null) {
+      const queued = pendingPrefetch;
+      pendingPrefetch = null;
+      prefetchSegmentsAt(queued);
     }
+  }
+
+  // Morceaux MP4 (VOE, certains épisodes) : son et image dans deux playlists, chacune avec son en-tête
+  let sound = null;
+  const early = [];
+  async function openMp4(segs, length, headerUrl) {
+    try {
+      const init = new Uint8Array(await (await origFetch(headerUrl)).arrayBuffer());
+      const names = new TextDecoder('latin1').decode(init);
+      if (names.includes('vide')) return useSegments(segs, length);
+      if (!names.includes('soun') || sound) return undefined;
+      const { start } = findBox(init, ['moov', 'trak', 'mdia', 'mdhd']);
+      const timescale = new DataView(init.buffer).getUint32(start + (init[start] ? 20 : 12));
+      sound = { segs, init, timescale, base: null, heard: new Set() };
+      for (const [url, bytes] of early.splice(0)) hearMp4(url, bytes);
+    } catch {}
+    return undefined;
+  }
+  function findBox(bytes, [name, ...rest], from = 0, to = bytes.length) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for (let at = from; at + 8 <= to;) {
+      const size = view.getUint32(at) || to - at;
+      if (size < 8) return null;
+      if (String.fromCharCode(...bytes.subarray(at + 4, at + 8)) === name) {
+        return rest.length ? findBox(bytes, rest, at + 8, Math.min(to, at + size)) : { start: at + 8, end: at + size };
+      }
+      at += size;
+    }
+    return null;
+  }
+  function hearMp4(url, bytes) {
+    if (!sound) {
+      // L'en-tête n'est pas encore lu. Le son pèse peu : au-delà de 800 ko, c'est de l'image.
+      if (early.length < 8 && bytes.length < 800000) early.push([url, bytes.slice()]);
+      return;
+    }
+    const path = pathOf(url);
+    const idx = sound.segs.findIndex((s) => s.path === path);
+    const time = idx >= 0 && !sound.heard.has(idx) ? findBox(bytes, ['moof', 'traf', 'tfdt']) : null;
+    if (!time) return;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const at = (bytes[time.start] ? Number(view.getBigUint64(time.start + 4)) : view.getUint32(time.start + 4)) / sound.timescale;
+    sound.heard.add(idx);
+    sound.base ??= at - sound.segs[idx].start;
+    const startSec = at - sound.base;
+    const file = new Uint8Array(sound.init.length + bytes.length);
+    file.set(sound.init);
+    file.set(bytes, sound.init.length);
+    listenChain = listenChain.then(() => fingerprintSegment(idx, startSec, file.buffer)).catch(() => {});
   }
 
   async function discoverPlaylistFromPerformance() {
@@ -224,11 +297,13 @@
     if (main > 0 && at - hlsSegments[main].start < 4) wanted.push(main - 1);
     if (hlsSegments[main].end - at < 6 && main + 1 < hlsSegments.length) wanted.push(main + 1);
 
+    const urls = wanted.map((idx) => hlsSegments[idx].url);
+    if (sound) urls.push(...sound.segs.filter((s) => s.end > at - 1 && s.start < at + 12).map((s) => s.url));
+
     const started = performance.now();
     let bytes = 0;
     let got = 0;
-    for (const idx of wanted) {
-      const { url } = hlsSegments[idx];
+    for (const url of urls) {
       if (!prefetchedUrls.has(url)) {
         try {
           const resp = await origFetch(url, { cache: 'default', priority: 'low' });
@@ -241,7 +316,7 @@
       }
       got++;
     }
-    emitToController('PREFETCH_RESULT', { vers: targetSec, segments: `${got}/${wanted.length}`, Mo: bytes / 1e6, ms: Math.round(performance.now() - started) });
+    emitToController('PREFETCH_RESULT', { vers: targetSec, segments: `${got}/${urls.length}`, Mo: bytes / 1e6, ms: Math.round(performance.now() - started) });
   }
 
   const heardSegments = new Set();
@@ -255,7 +330,8 @@
   // La playlist avance d'environ 1,6 s de moins que le lecteur : seul l'horodatage du flux
   // donne la vraie position (hls.js cale son horloge sur le premier segment reçu).
   function hearSegment(url, buffer) {
-    const idx = hlsSegments.findIndex((s) => s.url === url);
+    if (/\.(m4s|mp4|m4a)$/i.test(pathOf(url))) return hearMp4(url, new Uint8Array(buffer));
+    const idx = segmentIndex(url);
     if (idx < 0 || heardSegments.has(idx)) return;
     const audio = extractAdtsAacFromTs(buffer);
     if (!audio || audio.pts === null) return;
@@ -401,7 +477,7 @@
     window.fetch = function (input, init) {
       const url = typeof input === 'string' ? input : input?.url || '';
       const promise = origFetch(input, init);
-      if (hlsSegments.some((seg) => seg.url === url)) {
+      if (segmentIndex(url) >= 0) {
         promise
           .then((resp) => resp.ok && resp.clone().arrayBuffer().then((buf) => hearSegment(url, buf)))
           .catch(() => {});

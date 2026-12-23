@@ -1,5 +1,11 @@
 # Journal
 
+## 2.5.1 · VOE · 23/12/2026
+
+### Corrigé
+- VOE sert certains épisodes en morceaux MP4, son et image séparés : l'oreille n'y entendait rien et seul le son était chargé d'avance. Les deux marchent maintenant, comme sur Vidmoly et Uqload.
+- VOE change aussi les jetons de ses adresses d'une lecture à l'autre : ce qui est chargé d'avance sert vraiment.
+
 ## 2.5.0 · Identité · 23/12/2026
 
 ### Corrigé

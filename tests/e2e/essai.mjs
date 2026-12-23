@@ -6,6 +6,7 @@
 //          suite:1300:40   dans l'épisode en cours, va à 1300 s et regarde 40 s (enchaînement compris)
 //          recharger:0:15  recharge la page et regarde 15 s sans rien toucher
 //          recule:2:6      deux appuis sur la flèche gauche, puis regarde 6 s
+//          plein           touche F, et dit si la page est en plein écran
 //          MAJ             recharge l'extension en pleine lecture
 //          journal         le journal de l'extension
 // EXT=dossier[,dossier…]   une autre version, ou d'autres extensions à côté
@@ -33,7 +34,10 @@ const fondDe = async () => {
 const bandeau = () => js(page, `[...document.querySelectorAll('.as-chip-text')].map((e) => e.textContent).join(' // ')`);
 const lecteur = async () => {
   const src = await js(page, `document.getElementById('playerDF')?.src`);
-  const t = (await h.cibles()).find((c) => c.type === 'iframe' && c.url === src);
+  // VOE renvoie vers un autre domaine : même chemin, autre adresse
+  const chemin = (u) => { try { return new URL(u).pathname; } catch { return null; } };
+  const cadres = (await h.cibles()).filter((c) => c.type === 'iframe');
+  const t = cadres.find((c) => c.url === src) || cadres.find((c) => src && chemin(c.url) === chemin(src));
   return t && h.entrer(t);
 };
 const SUIVI = `(() => {
@@ -52,6 +56,7 @@ const SUIVI = `(() => {
   });
 })()`;
 
+const PLEIN = `(document.fullscreenElement && (document.fullscreenElement.id || document.fullscreenElement.className)) || ''`;
 // Ce qui reste affiché par-dessus la vidéo
 const BOUTONS = `(() => {
   const vu = (e) => { const s = e && getComputedStyle(e); return Boolean(e && e.offsetParent !== null && s.visibility !== 'hidden' && Number(s.opacity) > 0.05); };
@@ -128,7 +133,7 @@ async function regarder(position, duree) {
     }
     if (boutons && Date.now() > boutons) {
       boutons = 0;
-      dire('4 s après :', JSON.stringify(await js(l, BOUTONS)));
+      dire('4 s après :', JSON.stringify(await js(l, BOUTONS)), '| plein écran :', (await js(page, PLEIN)) || 'non');
     }
   }
   const etat = await js(l, `(() => { const v = document.querySelector('video'); return { t: v.currentTime.toFixed(1), d: Math.round(v.duration), pause: v.paused, v: v.volume, sauts: sauts.join(' '), blocages }; })()`);
@@ -166,6 +171,18 @@ try {
       for (const { t, n, e, d } of lignes) {
         const { serie, saison, ep, t: position, ...reste } = d;
         console.log(`     ${t.slice(11, 23)} ${n ? n.toUpperCase() + ' ' : ''}${e}${ep ? ` E${ep}` : ''}${position != null ? ` à ${position}` : ''} ${JSON.stringify(reste)}`);
+      }
+    } else if (etape === 'plein') {
+      // Touche F dans le lecteur, puis : la page est-elle en plein écran, et sur quoi ?
+      const l = await lecteur();
+      await js(page, `document.getElementById('playerDF').focus()`);
+      await js(l, `document.querySelector('.jwplayer, video')?.focus()`);
+      for (const type of ['rawKeyDown', 'keyUp']) await h.cdp('Input.dispatchKeyEvent', { type, key: 'f', code: 'KeyF', windowsVirtualKeyCode: 70 }, page);
+      await attendre(1200);
+      dire('plein écran par F :', (await js(page, PLEIN)) || 'non');
+      if (!(await js(page, PLEIN))) {
+        const r = await h.cdp('Runtime.evaluate', { userGesture: true, awaitPromise: true, returnByValue: true, expression: `document.querySelector('.ct-lecteur').requestFullscreen().then(() => 'ok', (e) => e.message)` }, page);
+        dire('plein écran demandé par la page :', r?.result?.value, (await js(page, PLEIN)) || 'non');
       }
     } else if (ep === 'recharger') {
       await js(page, 'location.reload()');
