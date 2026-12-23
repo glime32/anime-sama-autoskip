@@ -26,6 +26,12 @@ test('23/12 13 h 49 « jtrouve c pas assez rapide ni tot » : 3x05, le saut part
   assert.ok(p.stop > m.found.eyecatch.end && p.stop < m.found.eyecatch.end + 0.1);
 });
 
+test('saison 3 : la carte « Prochain épisode » arrive à 23:20, l aperçu ne part ni avant (3x18, 14 s de scène) ni après (3x05)', () => {
+  for (const [n, { found }] of Object.entries(lire('36456.json').episodes)) {
+    if (n !== '25') assert.ok(found.preview.start > 1399 && found.preview.start < 1403, `épisode ${n} : ${found.preview.start}`);
+  }
+});
+
 test('épisode ou anime pas mesuré, autre langue d une autre durée : rien', async () => {
   assert.equal(await measuredFor(36456, 99, 'vostfr'), null);
   assert.equal(await measuredFor(1, 1, 'vostfr'), null);

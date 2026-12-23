@@ -1,5 +1,15 @@
 # Journal
 
+## 2.6.1 · Clavier · 23/12/2026
+
+### Corrigé
+- Flèches et espace ne marchaient plus après le passage à l'épisode suivant : le clavier partait avec l'ancien lecteur. Il est donné au nouveau, en plein écran et au changement de saison aussi, sauf s'il est en train d'écrire. Après un clic ailleurs dans la page ou sur « Suivant », ces touches vont quand même à la vidéo quand elle est à l'écran.
+- 3x18 : l'aperçu était placé 14 s trop tôt et aurait coupé la dernière scène ; 3x05 : 10 s trop tard. Sa longueur est vérifiée chez les épisodes voisins.
+- 3x23 à 3x25 : eyecatchs trouvés, l'air y change mais pas le carton.
+
+### Changé
+- « Canon ou filler » : le conseil en grand, en jaune quand l'épisode peut être sauté.
+
 ## 2.6.0 · Eyecatchs · 23/12/2026
 
 ### Nouveau

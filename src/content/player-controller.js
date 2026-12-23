@@ -593,6 +593,24 @@
       }
       flushAudio();
     },
+    // Le clavier est au cadre ; il lui faut encore l'élément du lecteur, le seul que ses raccourcis écoutent
+    TAKE_KEYBOARD(_, tries = 0) {
+      const player = document.querySelector('.jwplayer, .video-js, .plyr') || (tries > 20 ? video : null);
+      if (!player) {
+        if (tries < 40) later(() => orders.TAKE_KEYBOARD(null, tries + 1), 250);
+        return;
+      }
+      if (player.contains(document.activeElement)) return;
+      if (!player.hasAttribute('tabindex')) player.tabIndex = -1;
+      player.focus({ preventScroll: true });
+    },
+    // Une touche tapée dans la page, passée à la vidéo : c'est son geste à lui
+    KEY({ key }) {
+      if (!video) return;
+      touched = performance.now();
+      if (key === ' ') toMain(video.paused ? 'PLAY' : 'PAUSE', {});
+      else toMain('SEEK', { time: Math.max(0, Math.min(video.duration - 1, video.currentTime + (key === 'ArrowRight' ? 5 : -5))), keepPlaying: !video.paused });
+    },
     UPDATE_TIMESTAMPS(p) {
       newEpisode(typeof p?.episodeIndex === 'number' ? p.episodeIndex : null);
       const knew = state.audioKinds;

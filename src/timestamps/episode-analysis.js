@@ -289,13 +289,17 @@ function sameJingle(ep, other, { start, end, shift }) {
   return { from: reach(-1), to: reach(1) };
 }
 
+// Ces images-là, chez le voisin, sont-elles dans son eyecatch déjà confirmé ? L'air change parfois en cours de saison,
+// pas le carton (3x23).
+const inCard = (card, { start, end, shift }) => Boolean(card?.votes >= 2 && start - shift >= card.start - 1 && end - shift <= card.end + 1);
+
 // Eyecatch : un carton court, au milieu, que deux voisins au moins montrent avec le même air. Une scène rappelée a les
 // mêmes images, mais pas le même son, ou pas chez deux voisins.
 function findEyecatch(ep, neighbours, taken, known) {
   const votes = neighbours.flatMap((other) => sharedCards(ep, other)
     .filter((r) => r.end - r.start <= EYECATCH.max && !taken.some((t) => r.start < t.end + 2 && t.start - 2 < r.end))
-    .map((r) => ({ ...r, other, jingle: sameJingle(ep, other, r) }))
-    .filter((r) => r.jingle));
+    .map((r) => ({ ...r, other, jingle: sameJingle(ep, other, r), proven: inCard(known[other.episode]?.eyecatch, r) }))
+    .filter((r) => r.jingle || r.proven));
   const groups = [];
   for (const v of votes.sort((x, y) => y.seen - x.seen)) {
     const g = groups.find((x) => (v.start >= x.start - 1 && v.end <= x.end + 1) || (v.start < x.end && x.start < v.end && (near(v.start, x.start, 1) || near(v.end, x.end, 1))));
@@ -306,7 +310,7 @@ function findEyecatch(ep, neighbours, taken, known) {
     // Chaque voisin mène plus ou moins loin (une animation y est décalée), par les images ou par l'air ; on suit celui
     // qui mène à un changement de plan
     const wide = list.map((v) => widen(ep, v, v.other, v.shift, 9));
-    const cuts = (key, side) => [...wide.map((w) => w[key]), ...list.map((v) => v.jingle[side])].map((t) => cutNear(ep, t)).filter((t) => t !== null);
+    const cuts = (key, side) => [...wide.map((w) => w[key]), ...list.flatMap((v) => (v.jingle ? [v.jingle[side]] : []))].map((t) => cutNear(ep, t)).filter((t) => t !== null);
     return {
       start: Math.min(...list.map((v) => v.start), ...cuts('start', 'from')),
       end: Math.max(...list.map((v) => v.end), ...cuts('end', 'to')),
@@ -346,7 +350,8 @@ function findEyecatch(ep, neighbours, taken, known) {
       if (run) best.voters.add(other.episode);
     }
   }
-  return { start: round2(best.start), end: round2(best.end), votes: best.voters.size, seen: best.seen };
+  const enough = best.list.some((v) => v.proven) ? 2 : 0;
+  return { start: round2(best.start), end: round2(best.end), votes: Math.max(enough, best.voters.size), seen: best.seen };
 }
 
 // Le bord d'un carton à l'image près. jumps : { t, gap }, l'écart moyen de luminance entre deux images qui se suivent, près
@@ -424,7 +429,19 @@ export function analyzeEpisode(ep, neighbours, { themes = [], known = {} } = {})
   const replay = eyecatch
     ? seenSpan(ep, [{ ep, from: Math.max(0, eyecatch.start - 60), to: eyecatch.start - 0.5 }], eyecatch.end, eyecatch.end + 60, { anchored: true, minSeen: 3 })
     : null;
-  return { op, ed, eyecatch, replay, recaps, preview: findPreview(ep, neighbours, next, ed, known) };
+  return { op, ed, eyecatch, replay, recaps, preview: usualLength(findPreview(ep, neighbours, next, ed, known), ep, neighbours, ed, known) };
+}
+
+// Dans une saison, l'aperçu dure toujours pareil. Trouvé 10 s trop tard, il montre le début du prochain épisode (3x05) ;
+// trop tôt, il coupe la dernière scène, que l'épisode suivant rejoue (3x18). Deux voisins d'accord sur sa longueur
+// l'emportent ; les plus longs ne comptent pas quand il se colle à l'ending.
+function usualLength(preview, ep, neighbours, ed, known) {
+  if (!preview) return null;
+  const lengths = neighbours.flatMap((n) => (known[n.episode]?.preview ? [n.duration - known[n.episode].preview.start] : []));
+  const usual = lengths.map((l) => lengths.filter((x) => near(x, l, 2.5))).sort((a, b) => b.length - a.length)[0] || [];
+  if (usual.length < 2) return preview;
+  const start = Math.max(ed ? ed.end : 0, ep.duration - median(usual));
+  return near(start, preview.start, 2.5) || Math.abs(start - preview.start) > 20 ? preview : { ...preview, start: round2(start), by: 'voisins' };
 }
 
 // Fin d'épisode. L'aperçu montre des images que l'épisode suivant contient, ou commence par un carton commun

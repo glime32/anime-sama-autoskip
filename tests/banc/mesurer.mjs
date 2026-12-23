@@ -57,7 +57,9 @@ function fiche(n) {
   return fuseTimestamps({ ...(brut || {}), animeSkipEpisode, actualDuration: eps[n].duration, descriptor: d }).intermissions?.[0] || null;
 }
 
-const known = Object.fromEntries(numeros.map((n) => [n, analyser(n, {})]));
+// Un carton confirmé chez l'un confirme ses voisins, de proche en proche
+const known = {};
+for (let tour = 0; tour < 4; tour++) for (const n of tour % 2 ? [...numeros].reverse() : numeros) known[n] = analyser(n, known);
 const sortie = {};
 const signe = (x) => `${x >= 0 ? '+' : ''}${x.toFixed(2)}`;
 await Promise.all([0, 1, 2, 3].map(async (part) => {
@@ -78,6 +80,15 @@ for (const n of numeros) {
   const c = sortie[n].found.eyecatch;
   const f = fiche(n);
   console.log(`e${n} | ${c?.votes >= 2 ? `${mn(c.start)}→${mn(c.end)}${c.sharp ? '' : ' (à 0,5 s près)'}` : 'pas d’eyecatch sûr'} | départ avant : ${f && c ? `${signe(f.start - 0.15 - c.start)} s, arrivée ${signe(f.end - 1.5 - c.end)} s` : 'aucun saut'} | après : ${c?.votes >= 2 ? `${signe(-0.1)} s, arrivée ${signe(0.04)} s` : 'aucun saut'} | op ${sortie[n].found.op ? mn(sortie[n].found.op.start) : '—'} ed ${sortie[n].found.ed ? mn(sortie[n].found.ed.start) : '—'}`);
+}
+// Une bande d'images par eyecatch, 2 s de chaque côté, pour le juger à l'œil
+if (option?.startsWith('--planches=')) {
+  const la = option.slice(11);
+  fs.mkdirSync(la, { recursive: true });
+  for (const n of numeros) {
+    const c = sortie[n].found.eyecatch;
+    if (c?.votes >= 2) spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-ss', String(c.start - 2), '-t', String(c.end - c.start + 4), '-i', `${dossier}/${n}.mp4`, '-vf', `fps=1,scale=110:-1,tile=16x1`, '-frames:v', '1', `${la}/${serie.replaceAll('/', '_')}_${String(n).padStart(2, '0')}.png`]);
+  }
 }
 if (option !== '--sans-ecrire') {
   const la = new URL(`../../src/data/${malId}.json`, import.meta.url);

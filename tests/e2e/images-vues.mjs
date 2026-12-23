@@ -40,6 +40,8 @@ try {
     if (l && (await js(l, `(() => { const j = window.jwplayer?.(); const v = document.querySelector('video'); if (v) v.muted = true; j?.play ? j.play(true) : v?.play(); return v?.readyState >= 3 && v.currentTime > 0.2; })()`))) break;
     await attendre(400);
   }
+  // Un déplacement par script juste après un saut serait pris pour celui d'une autre extension, et défait
+  await attendre(6000);
   await js(l, `document.querySelector('video').currentTime = ${carton.start - 4.5}`);
   await js(l, `(() => {
     const v = document.querySelector('video');

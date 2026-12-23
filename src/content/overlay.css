@@ -112,15 +112,25 @@
 .as-kind {
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
-  margin-left: 0.6rem;
-  color: #94a3b8;
-  font-size: 0.8rem;
+  gap: 0.6rem;
+  margin-left: 0.8rem;
+  color: #fff;
+  font-size: 1.05rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
 }
 
-.as-kind b {
-  color: #e2e8f0;
-  font-weight: 700;
+.as-kind[data-kind="filler"] {
+  color: #fbbf24;
+}
+
+.as-kind small {
+  color: #94a3b8;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 /* Discreet status chip next to Anime-Sama's player metadata */

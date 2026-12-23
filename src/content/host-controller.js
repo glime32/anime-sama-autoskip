@@ -323,7 +323,7 @@
     kindEl.className = 'as-kind';
     kindEl.dataset.kind = found.kind;
     kindEl.title = `${why} Épisode ${found.number} de la série, d’après animefillerlist.com.`;
-    kindEl.append(Object.assign(document.createElement('b'), { textContent: name }), advice);
+    kindEl.append(advice, Object.assign(document.createElement('small'), { textContent: name }));
     row.append(kindEl);
     return undefined;
   }
@@ -458,6 +458,31 @@
     sendToIframe(getActiveIframe(), 'HOST_FULLSCREEN_STATE', { active });
     publishTabStatus();
   });
+
+  // --- clavier : l'ancien lecteur part avec lui, et flèches et espace n'arrivent plus nulle part. On le donne au nouveau,
+  // sauf s'il est en train d'écrire quelque part.
+  const writing = () => {
+    const a = document.activeElement;
+    return Boolean(a && (a.isContentEditable || a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && !/^(button|checkbox|radio|submit)$/.test(a.type))));
+  };
+  function giveKeyboard(iframe = getActiveIframe()) {
+    if (!iframe || writing()) return;
+    iframe.focus({ preventScroll: true });
+    sendToIframe(iframe, 'TAKE_KEYBOARD');
+  }
+  let playersSeen = 0;
+  // Il a cliqué ailleurs dans la page, ou sur « Suivant » : ces touches-là restent pour la vidéo, tant qu'elle est à l'écran
+  const VIDEO_KEYS = [' ', 'ArrowLeft', 'ArrowRight'];
+  function passKey(e) {
+    const a = document.activeElement;
+    if (!VIDEO_KEYS.includes(e.key) || !(a === document.body || !a || a.closest('.ct-nav, #ctGrille, .ct-lecteur'))) return false;
+    const r = getActiveIframe()?.getBoundingClientRect();
+    if (!r || r.bottom < innerHeight * 0.25 || r.top > innerHeight * 0.75) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    sendToActiveIframe('KEY', { key: e.key });
+    return true;
+  }
 
   // --- Warm Next-Episode Preloader ---
   function destroyPreloader() {
@@ -631,6 +656,7 @@
         newIframe.id = 'playerDF';
         newIframe.name = '';
         newIframe.style.cssText = 'display:block;width:100%;aspect-ratio:16/9;min-height:200px;border:0';
+        giveKeyboard(newIframe);
 
         // 3. Clear, unmistakable episode transition banner (works in normal & fullscreen!)
         const skipNote = pre.ready && pre.preloadTargetStart > 5
@@ -1026,6 +1052,8 @@
         }
         const autoTransitioned = pendingAutoTransition || Date.now() < startUntil;
         pendingAutoTransition = false;
+        // Pas au premier lecteur d'une page qu'il vient d'ouvrir : les flèches y font défiler la page
+        if (playersSeen++ || autoTransitioned) giveKeyboard(activeIframe);
         // Always fetch a fresh snapshot so async setCorrectEpisode() / grid clicks are never missed!
         const freshSnap = await callMain('GET_SNAPSHOT');
         if (freshSnap?.ready) {
@@ -1228,6 +1256,7 @@
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) return;
+    if (settings?.enabled && passKey(e)) return;
     const k = e.key.toLowerCase();
     if (k === 'f' && settings?.preserveFullscreen) {
       e.preventDefault();
