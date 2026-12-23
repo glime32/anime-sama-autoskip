@@ -11,7 +11,7 @@
   const topOrigin = origins && origins.length > 0 ? origins[origins.length - 1] : '';
   if (!/^https?:\/\/([^/]+\.)?anime-sama\.[a-z]+$/i.test(topOrigin)) return;
 
-  const { buildPassages, createSkipper, labelOf } = globalThis.asPassages;
+  const { buildPassages, createSkipper, labelOf, mergeHeard } = globalThis.asPassages;
   const MAIN_CH = 'AS_PLAYER_MAIN';
   const HOST_CH = 'AS_IFRAME_HOST';
   const round = (n) => (Number.isFinite(n) ? Math.round(n * 10) / 10 : n);
@@ -283,11 +283,13 @@
   // --- écoute au fil de la lecture : sert au calage, et de repli quand rien n'a été écouté à l'avance
 
   let pendingAudio = [];
+  let heardMax = 0;
   let audioEpoch = 0;
   function forgetAudio() {
     pendingAudio = [];
     audioEpoch++;
     heardUntil = 0;
+    heardMax = 0;
   }
 
   // Passages dont on connaît la position avec certitude : ils servent de modèle aux autres épisodes
@@ -312,11 +314,22 @@
       return;
     }
     for (const chunk of pendingAudio.splice(0)) {
-      toHost('NOTE_AUDIO', {
-        seasonKey: d.seasonKey, episode: d.episode, duration, startSec: chunk.startSec, endSec: chunk.endSec,
-        words: chunk.words, trusted: trustedSegments(), epoch: audioEpoch
-      });
+      heardMax = Math.max(heardMax, chunk.endSec);
+      sendAudio(chunk);
     }
+  }
+  function sendAudio({ startSec, endSec, words }) {
+    const d = state.descriptor;
+    toHost('NOTE_AUDIO', {
+      seasonKey: d.seasonKey, episode: d.episode, malId: d.malId || null, malEpisode: d.malEpisode ?? d.episode,
+      duration: video.duration, startSec, endSec, words, trusted: trustedSegments(), epoch: audioEpoch
+    });
+  }
+  // Les musiques officielles viennent d'arriver : on fait réécouter ce qui a déjà défilé
+  function relisten() {
+    if (!heardMax || !state.descriptor?.seasonKey || !video) return;
+    heardUntil = 0;
+    sendAudio({ startSec: 0, endSec: heardMax, words: [] });
   }
 
   function applyAudio({ found, epoch, endSec }) {
@@ -324,25 +337,14 @@
     heardUntil = Math.max(heardUntil, endSec || 0);
     if (state.timestamps?.meta?.analysed) return;
     if (!found) return refresh();
-    state.timestamps ||= { intermissions: [], meta: {} };
+    state.timestamps ||= { duration: video?.duration, intermissions: [], meta: {} };
     const ts = state.timestamps;
-    const settled = (s) => s && (s.confidence || 0) >= 0.95 && s.source !== 'audio';
-    for (const { kind, start, end } of found.segs) {
-      const seg = { start, end, source: 'audio', confidence: 0.96 };
-      if (kind === 'op' && !settled(ts.opening)) {
-        if (ts.postOpRecap && Math.abs(ts.postOpRecap.start - end) > 6) ts.postOpRecap = null;
-        ts.opening = seg;
-        if (ts.recap) ts.recap.mergesIntoOp = start >= ts.recap.end - 0.5 && start - ts.recap.end <= 3.5;
-      } else if (kind === 'ed' && !settled(ts.ending)) ts.ending = seg;
-      else if (kind === 'intermission' && !ts.intermissions?.some((m) => m.source !== 'audio')) ts.intermissions = [{ ...ts.intermissions?.[0], ...seg }];
-      else if (kind === 'preview' && (!ts.preview || ts.preview.estimated)) ts.preview = seg;
-      log('entendu_en_direct', { passage: kind, de: start, vers: end });
-    }
-    if (found.replay && ts.intermissions?.[0] && !ts.intermissions[0].recapEnd && Math.abs(ts.intermissions[0].start - found.replay.start) < 2) {
-      ts.intermissions[0].recapEnd = found.replay.recapEnd;
+    const changes = mergeHeard(ts, found, { recaps: state.settings?.audioRecapDetection !== false });
+    for (const { kind, start, end, official, ber, before: b } of changes) {
+      log('entendu_en_direct', { passage: kind, de: start, vers: end, musique: official, ecart: ber, avant: b ? `${round(b.start)}→${round(b.end)} (${b.source})` : 'rien' });
     }
     refresh();
-    if (found.segs.length || found.replay) toHost('TIMESTAMPS_REFINED', { timestamps: ts });
+    if (changes.length) toHost('TIMESTAMPS_REFINED', { timestamps: ts });
   }
 
   // --- épisode préchargé : muet, placé après ce qui serait sauté, puis en pause jusqu'à son tour
@@ -509,8 +511,12 @@
     });
   }
   function take(payload) {
+    // Les bases ignorent le résumé trouvé à l'oreille : leur mise à jour ne l'efface pas
+    const same = !payload?.descriptor || payload.descriptor.episode === state.descriptor?.episode;
+    const recap = same && state.timestamps?.recap?.source === 'audio' ? state.timestamps.recap : null;
     for (const k of ['settings', 'descriptor', 'playerPrefs', 'audioKinds']) if (payload?.[k]) state[k] = payload[k];
     if (payload?.timestamps !== undefined) state.timestamps = payload.timestamps;
+    if (recap && state.timestamps && !state.timestamps.recap) state.timestamps.recap = recap;
     if ('hasNextEpisode' in (payload || {})) state.hasNextEpisode = Boolean(payload.hasNextEpisode);
     if ('hasNextSeason' in (payload || {})) state.hasNextSeason = Boolean(payload.hasNextSeason);
   }
@@ -541,7 +547,9 @@
     },
     UPDATE_TIMESTAMPS(p) {
       newEpisode(typeof p?.episodeIndex === 'number' ? p.episodeIndex : null);
+      const knew = state.audioKinds;
       take(p);
+      if (state.audioKinds.some((k) => !knew.includes(k))) relisten();
       refresh();
       flushAudio();
     },

@@ -10,8 +10,13 @@ export const attendre = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function ouvrirHelium({ extension = null, limiteSec = 110, surErreur = () => {}, options = [], journalNavigateur = null } = {}) {
   const profil = fs.mkdtempSync(path.join(os.tmpdir(), 'autoskip-essai-'));
   const port = 19000 + (process.pid % 900);
-  fs.mkdirSync(`${profil}/Default`);
-  fs.writeFileSync(`${profil}/Default/Preferences`, JSON.stringify({ extensions: { ui: { developer_mode: true } } }));
+  // Dans un profil tout neuf, uBlock retient toutes les requêtes une vingtaine de secondes, environ une minute après
+  // le lancement, le temps de compiler ses listes. MODELE : un profil où c'est déjà fait (voir preparer-profil.mjs).
+  if (process.env.MODELE && fs.existsSync(process.env.MODELE)) fs.cpSync(process.env.MODELE, profil, { recursive: true });
+  else {
+    fs.mkdirSync(`${profil}/Default`);
+    fs.writeFileSync(`${profil}/Default/Preferences`, JSON.stringify({ extensions: { ui: { developer_mode: true } } }));
+  }
 
   // timeout : même si ce script est tué, le navigateur d'essai s'arrête tout seul
   spawn('timeout', [
@@ -73,7 +78,7 @@ export async function ouvrirHelium({ extension = null, limiteSec = 110, surErreu
 
   const page = await entrer((await cibles()).find((t) => t.type === 'page'));
   return {
-    page, js, cdp, cibles, entrer,
+    page, js, cdp, cibles, entrer, profil,
     ecouter: (f) => ecoutes.push(f),
     aller: (url) => cdp('Page.navigate', { url }, page),
     fermer: () => { clearTimeout(garde); ws.close(); fermer(); }

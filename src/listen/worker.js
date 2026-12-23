@@ -265,6 +265,16 @@ async function themesFor(malId, episode) {
   return out;
 }
 
+// Pour l'écoute en direct : seulement les musiques, aucun épisode
+async function prepareThemes({ type, ...request }) {
+  const slugs = [];
+  let error = null;
+  for (const e of request.episodes) {
+    try { slugs.push(...(await themesFor(request.malId, e)).map((t) => t.slug)); } catch (x) { error = String(x?.message || x); }
+  }
+  report('themes', { ...request, slugs: [...new Set(slugs)], error });
+}
+
 // --- analyse
 
 async function analyse(season, episode, malId) {
@@ -340,6 +350,7 @@ onmessage = ({ data }) => {
     answers.delete(data.id);
     data.pcm ? a?.done(data.pcm) : a?.fail(new Error('son illisible'));
   } else if (data.type === 'plan') follow(data.plan);
+  else if (data.type === 'themes') prepareThemes(data);
   else if (data.type === 'hold') hold(data.on);
   else if (data.type === 'clear') {
     current?.stop.abort();

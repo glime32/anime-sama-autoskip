@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { charger, presents } from './corpus.mjs';
 import { installerFauxChrome } from './faux-chrome.mjs';
+import { coversEpisode } from '../../src/timestamps/themes.js';
 
 const [donnees, version, ...suite] = process.argv.slice(2);
 const detail = suite.includes('--detail');
@@ -57,6 +58,17 @@ function sauts(ts, duree) {
   return l;
 }
 
+// Musiques officielles de la saison (themes.mjs), pour les versions qui savent s'en servir
+const listes = {};
+function toutes(serie) {
+  const f = `${donnees}/${serie}/themes.json`;
+  return (listes[serie] ??= fs.existsSync(f) && direct?.locateOfficial && !suite.includes('--sans-musiques')
+    ? JSON.parse(fs.readFileSync(f, 'utf8')).map((t) => { const o = Buffer.from(t.mots, 'base64'); return { ...t, words: new Uint32Array(o.buffer.slice(o.byteOffset, o.byteOffset + o.length)) }; })
+    : []);
+}
+const musiques = (serie, ep) => toutes(serie).filter((t) => coversEpisode(t.episodes, ep));
+const absents = (serie, ep) => ['op', 'ed'].filter((k) => toutes(serie).some((t) => t.kind === k) && !musiques(serie, ep).some((t) => t.kind === k));
+
 async function versionDirecte(serie, eps) {
   const sortie = {};
   for (const ep of eps) {
@@ -67,9 +79,17 @@ async function versionDirecte(serie, eps) {
     const sur = (kind, s, c = 0.9) => (s && (s.confidence ?? 1) >= c && !s.estimated ? [{ kind, start: s.start, end: s.end }] : []);
     const trusted = [...sur('op', ts.opening), ...sur('ed', ts.ending), ...sur('intermission', ts.intermissions[0]), ...sur('preview', ts.preview)];
     const FPS = globalThis.asFingerprint.FP_FPS;
+    const official = musiques(serie, ep);
+    ts.oreille.kinds.push(...official.map((t) => t.kind));
+    ts.meta.absentThemes = absents(serie, ep);
     for (let i = 0; i < a.words.length; i += 160) {
-      const r = await direct.noteAudio({ seasonKey: serie, episode: ep, startSec: i / FPS, words: [...a.words.subarray(i, i + 160)], duration: a.duration, trusted });
+      const r = await direct.noteAudio({ seasonKey: serie, episode: ep, startSec: i / FPS, words: [...a.words.subarray(i, i + 160)], duration: a.duration, trusted, official });
       const su = (i + 160) / FPS - 30;
+      if (globalThis.asPassages?.mergeHeard) {
+        // Trop tard pour ce qui est déjà passé depuis plus de 3 s : le lecteur a 30 s d'avance
+        globalThis.asPassages.mergeHeard(ts, { ...r, segs: r.segs.filter((s) => su <= s.start + 3) });
+        continue;
+      }
       for (const { kind, start, end } of r.segs) {
         if (su > start + 3) continue;
         const seg = { start, end, source: 'audio', confidence: 0.96 };

@@ -72,7 +72,9 @@ export async function setCachedTimestampsBatch(entries) {
   const now = Date.now();
   for (const item of entries) {
     if (item?.key && item.data) {
-      cache[item.key] = { cachedAt: now, data: item.data };
+      // Ce que l'oreille a trouvé ne s'efface pas quand les bases répondent
+      const audioVerified = item.data.audioVerified || cache[item.key]?.data?.audioVerified;
+      cache[item.key] = { cachedAt: now, data: audioVerified ? { ...item.data, audioVerified } : item.data };
     }
   }
 

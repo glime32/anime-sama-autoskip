@@ -58,9 +58,16 @@ async function openPage() {
 
 const toPage = (detail) => chrome.runtime.sendMessage({ type: 'AS_LISTEN', detail }).catch(() => {});
 
+let planning = false;
 export async function startPlan(plan) {
+  planning = true;
   await openPage();
   await toPage({ type: 'plan', plan });
+}
+
+export async function startThemes(request) {
+  await openPage();
+  await toPage(request);
 }
 
 // La saison suivante attend que les épisodes en cours soient prêts
@@ -74,7 +81,11 @@ export async function holdListening(on) {
 export async function onListened(detail) {
   if (detail.type === 'ready') ready?.();
   else if (detail.type === 'found') await saveFound(detail);
-  else if (detail.type === 'idle') {
+  else if (detail.type === 'themes') {
+    if (!planning) await toPage({ type: 'rest' });
+    if (detail.slugs.length) for (const d of [0, 1]) await changed(detail.listenKey, detail.episode + d);
+  } else if (detail.type === 'idle') {
+    planning = false;
     if (next) {
       const plan = next;
       next = null;

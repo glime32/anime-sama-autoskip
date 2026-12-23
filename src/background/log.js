@@ -32,6 +32,7 @@ export function noteListening(d) {
   const line = { serie: series.get(d.season) ?? null, saison: Number(String(d.season || '').match(/:s(\d+)/)?.[1]) || null, ep: d.episode };
   if (d.type === 'heard') journal.noter('episode_ecoute', { ...line, lecteur: d.source, secondes: d.seconds, mo: d.megabytes, images: Boolean(d.images) });
   else if (d.type === 'found') journal.noter('episode_analyse', { ...line, voisins: d.neighbours, musiques: d.themes, rapide: Boolean(d.early), ms: d.ms ?? null });
+  else if (d.type === 'themes') journal[d.slugs.length ? 'noter' : 'alerte']('musiques_officielles', { serie: d.malId, ep: d.episode, musiques: d.slugs, texte: d.error || undefined });
   else if (d.type === 'deaf') journal.alerte('aucun_lecteur_leger', line);
   else if (d.type === 'blind') journal.alerte('images_illisibles', { ...line, codec: d.codec, texte: d.error });
   else if (d.type === 'idle') d.error ? journal.erreur('ecoute_arretee', { ...line, texte: d.error }) : journal.noter('ecoute_finie', line);

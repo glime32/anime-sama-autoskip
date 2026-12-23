@@ -339,6 +339,15 @@ function shiftSeg(seg, delta, duration) {
  * - Post-credits scene protection (explicit + remaining-time heuristic)
  * - Seamless Start Recap + OP + Post-OP Recap merge
  */
+// IntroDB a été rempli en partie avec les données d'AniSkip : au centième près, c'est une copie, pas un deuxième avis.
+// Seule, cette source se trompe d'opening une fois sur cinq (75 épisodes comparés à des fiches découpées à la main).
+function agreement(a, b) {
+  const copied = Math.abs(a.start - b.start) < 0.02 && Math.abs(a.end - b.end) < 0.02;
+  return copied
+    ? { source: 'aniskip, recopié par introdb', confidence: 0.85, copied: true }
+    : { source: 'consensus(introdb+aniskip)', confidence: 0.96 };
+}
+
 export function fuseTimestamps({
   introDb = null,
   aniSkip = null,
@@ -395,8 +404,7 @@ export function fuseTimestamps({
     opening = {
       start: opCandidates.introdb.start,
       end: opCandidates.introdb.end,
-      source: 'consensus(introdb+aniskip)',
-      confidence: 0.96
+      ...agreement(opCandidates.introdb, opCandidates.aniskip)
     };
   } else if (opCandidates.introdb && opCandidates.animeskip && closeMatch(opCandidates.introdb, opCandidates.animeskip, 6)) {
     opening = {
@@ -528,8 +536,7 @@ export function fuseTimestamps({
     ending = {
       start: edCandidates.introdb.start,
       end: Math.min(duration, edCandidates.introdb.end),
-      source: 'consensus(introdb+aniskip)',
-      confidence: 0.96
+      ...agreement(edCandidates.introdb, edCandidates.aniskip)
     };
   } else if (edCandidates.introdb && edCandidates.animeskip && closeMatch(edCandidates.introdb, edCandidates.animeskip, 6)) {
     ending = {
@@ -763,7 +770,11 @@ export function fuseTimestamps({
 
   // Honor persisted audio-verified timestamps (already aligned to real stream timeline)
   if (audioVerified && typeof audioVerified === 'object') {
-    if (audioVerified.op && !(finalOpening?.confidence >= 0.95) && isValidOp(audioVerified.op, duration)) {
+    // La musique officielle l'emporte sur tout, sauf très loin d'une fiche découpée à la main
+    const better = (heard, base) => (heard.official
+      ? !(asTimeline?.isRichVerified && base && Math.abs(heard.start - base.start) > 12)
+      : !(base?.confidence >= 0.95));
+    if (audioVerified.op && better(audioVerified.op, finalOpening) && isValidOp(audioVerified.op, duration)) {
       finalOpening = {
         start: round2(audioVerified.op.start),
         end: round2(audioVerified.op.end),
@@ -772,7 +783,7 @@ export function fuseTimestamps({
       };
       finalOpConflicts = [];
     }
-    if (audioVerified.ed && !(finalEnding?.confidence >= 0.95) && isValidEd(audioVerified.ed, duration)) {
+    if (audioVerified.ed && better(audioVerified.ed, finalEnding) && isValidEd(audioVerified.ed, duration)) {
       finalEnding = {
         start: round2(audioVerified.ed.start),
         end: Math.min(duration, round2(audioVerified.ed.end)),

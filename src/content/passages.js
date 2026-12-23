@@ -31,8 +31,20 @@
     if (m.analysed || m.animeSkipVerified || seg.source === 'audio') return null;
     if (waiting) return 'attente';
     const [theme, conflict] = kind === 'opening' ? ['op', m.opConflictCandidates] : ['ed', m.edConflictCandidates];
-    if (kinds.includes(theme) && until >= seg.start + 9) return 'pas entendu';
-    return conflict?.length ? 'bases contraires' : null;
+    // La liste officielle dit que cet épisode n'a pas le générique habituel (premier épisode, final…)
+    if (m.absentThemes?.includes(theme)) return 'générique spécial';
+    // L'oreille connaît cette musique : c'est elle qui dit si elle est là, dès qu'elle a entendu l'endroit
+    if (kinds.includes(theme) && until > 0) return until >= seg.start + 9 ? 'pas entendu' : 'pas encore entendu';
+    return conflict?.length ? (common(conflict) ? 'partie commune' : 'bases contraires') : null;
+  }
+
+  // Deux bases en désaccord sur les bords le sont rarement sur le milieu : comparée aux fiches découpées à la
+  // main, leur partie commune tombait dans le vrai générique 18 fois sur 20.
+  function common([a, b] = []) {
+    if (!a || !b) return null;
+    const start = Math.max(a.start, b.start);
+    const end = Math.min(a.end, b.end);
+    return end - start >= 15 ? { start, end } : null;
   }
 
   // Les passages d'un épisode, dans l'ordre. mode : auto, button ou off (réglages).
@@ -40,28 +52,89 @@
     if (!ts) return [];
     const measured = Boolean(ts.meta?.analysed);
     const doubts = Object.fromEntries(['opening', 'ending'].map((k) => [k, ts[k] ? doubt(k, ts[k], ts, ear) : null]));
-    const modeOf = (kind, mode) => (doubts[kind] === 'attente' ? 'off' : doubts[kind] && mode !== 'off' ? 'button' : mode);
+    const shared = (kind) => doubts[kind] === 'partie commune';
+    const modeOf = (kind, mode) => (['attente', 'pas encore entendu'].includes(doubts[kind]) ? 'off' : doubts[kind] && !shared(kind) && mode !== 'off' ? 'button' : mode);
+    const opening = shared('opening') ? common(ts.meta.opConflictCandidates) : ts.opening;
+    const ending = shared('ending') ? common(ts.meta.edConflictCandidates) : ts.ending;
+    // Si l'épisode continue après, on y va au lieu de passer au suivant : une base le dit, ou il reste trop de temps
+    // pour un simple aperçu (30 s)
+    const left = ending ? ts.duration - ending.end : 0;
+    const scene = Boolean(ending && settings.protectPostCredits !== false && (ts.postCredits || (shared('ending') && left >= 25) || (ending.source === 'audio' && left >= 40)));
     const out = [];
     const add = (kind, start, end, mode, extra = {}) => {
       if (!Number.isFinite(start) || !Number.isFinite(end) || end - start < 2 || mode === 'off') return;
       out.push({ id: `${kind}:${out.filter((p) => p.kind === kind).length}`, kind, start, end, mode: mode || 'auto', ...extra });
     };
-    if (ts.recap) add('recap', ts.recap.start, ts.recap.mergesIntoOp && ts.opening ? ts.opening.start : ts.recap.end, settings.skipRecap);
-    if (ts.opening) add('opening', ts.opening.start, ts.opening.end, modeOf('opening', settings.skipOpening), { doubt: doubts.opening });
+    if (ts.recap) add('recap', ts.recap.start, ts.recap.mergesIntoOp && opening ? opening.start : ts.recap.end, settings.skipRecap);
+    if (opening) add('opening', opening.start, opening.end, modeOf('opening', settings.skipOpening), { doubt: doubts.opening, exact: Boolean(opening.official) });
     if (ts.postOpRecap) add('post-op-recap', ts.postOpRecap.start, ts.postOpRecap.end, settings.skipRecap);
     for (const m of ts.intermissions || []) {
-      add('intermission', m.start, m.end, settings.skipIntermission);
+      add('intermission', m.start, m.end, settings.skipIntermission, { exact: m.source === 'audio' });
       if (m.recapEnd) add('replay', m.end, m.recapEnd, settings.skipRecap);
     }
-    if (ts.ending) add('ending', ts.ending.start, ts.ending.end, modeOf('ending', settings.skipEnding), { scene: Boolean(ts.postCredits && settings.protectPostCredits !== false), doubt: doubts.ending });
+    if (ending) add('ending', ending.start, ending.end, modeOf('ending', settings.skipEnding), { scene, doubt: doubts.ending, exact: Boolean(ending.official) });
     if (ts.preview && !ts.preview.estimated) add('preview', ts.preview.start, ts.duration || ts.preview.end, settings.skipEnding);
     out.sort((a, b) => a.start - b.start);
     out.forEach((p, i) => {
       const next = out[i + 1];
       const alone = !next || next.start > p.end + JOIN;
-      p.stop = !measured && alone && p.kind !== 'preview' ? Math.max(p.start + 1, p.end - CAUTION) : p.end;
+      p.stop = !measured && alone && p.kind !== 'preview' ? Math.max(p.start + 1, p.end - (p.exact ? 0.2 : CAUTION)) : p.end;
     });
     return out;
+  }
+
+  // Ce que l'oreille vient de reconnaître, posé dans les horaires. Renvoie ce qui a changé.
+  // Une musique officielle l'emporte, sauf très loin d'une fiche découpée à la main ou d'une musique déjà reconnue
+  // ailleurs (le même morceau peut accompagner une scène). Sinon, une base sûre reste.
+  const FIELD = { op: 'opening', ed: 'ending', preview: 'preview' };
+  function mergeHeard(ts, { segs = [], recapEnd = null, replay = null }, { recaps = true } = {}) {
+    const same = (a, b) => Math.abs(a.start - b.start) < 0.5 && Math.abs(a.end - b.end) < 0.5;
+    const wins = (seg, now) => {
+      if (!now) return true;
+      if (now.source === 'audio' && same(now, seg) && (now.official || !seg.official)) return false;
+      if (seg.official) return !((ts.meta?.animeSkipVerified || now.official) && Math.abs(now.start - seg.start) > 12);
+      return !now.official && (now.source === 'audio' || (now.confidence || 0) < 0.95);
+    };
+    const changes = [];
+    for (const { kind, start, end, official, ber } of segs) {
+      const seg = { start, end, source: 'audio', confidence: official ? 0.98 : 0.96, ...(official ? { official } : {}) };
+      const now = kind === 'intermission' ? ts.intermissions?.[0] : ts[FIELD[kind]];
+      if (kind === 'op') {
+        if (!wins(seg, now)) continue;
+        if (ts.postOpRecap && Math.abs(ts.postOpRecap.start - end) > 6) ts.postOpRecap = null;
+        if (ts.recap) {
+          ts.recap.end = Math.min(ts.recap.end, Math.max(start, ts.recap.start));
+          ts.recap.mergesIntoOp = start - ts.recap.end <= 3.5;
+        }
+        ts.opening = seg;
+      } else if (kind === 'ed') {
+        if (!wins(seg, now)) continue;
+        if (ts.postCredits && ts.postCredits.start < end - 12) ts.postCredits = null;
+        ts.ending = seg;
+      } else if (kind === 'intermission') {
+        if (now && (now.source !== 'audio' || same(now, seg))) continue;
+        ts.intermissions = [{ ...now, ...seg }];
+      } else if (kind === 'preview') {
+        if (now && !now.estimated) continue;
+        ts.preview = seg;
+      } else continue;
+      changes.push({ kind, start, end, official, ber, before: now || null });
+    }
+    // Début d'épisode qui rejoue la fin du précédent, et scène rejouée après l'eyecatch
+    if (recaps && recapEnd && !ts.recap) {
+      const op = ts.opening;
+      const end = op && op.start < recapEnd ? op.start : recapEnd;
+      if (end >= 8) {
+        ts.recap = { start: 0, end, source: 'audio', mergesIntoOp: Boolean(op && op.start >= end && op.start - end <= 3.5) };
+        changes.push({ kind: 'recap', start: 0, end, before: null });
+      }
+    }
+    const mid = ts.intermissions?.[0];
+    if (recaps && replay && mid && !mid.recapEnd && Math.abs(mid.start - replay.start) < 2) {
+      mid.recapEnd = replay.recapEnd;
+      changes.push({ kind: 'replay', start: mid.end, end: replay.recapEnd, before: null });
+    }
+    return changes;
   }
 
   // Pour un épisode qui se lance seul : où le commencer, et l'arrivée du premier saut suivant (à mettre au chaud)
@@ -258,5 +331,5 @@
     return `${text} ${names.length > 1 ? 'passés' : feminine ? 'passée' : 'passé'}`;
   }
 
-  globalThis.asPassages = { buildPassages, createSkipper, labelOf, landing };
+  globalThis.asPassages = { buildPassages, createSkipper, labelOf, landing, mergeHeard };
 })();

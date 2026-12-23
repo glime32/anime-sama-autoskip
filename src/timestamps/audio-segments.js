@@ -49,6 +49,29 @@ export function locateKnown(words, from, to, refs, duration) {
   return Object.values(best).map(({ score, ...seg }) => seg);
 }
 
+// Musique officielle : le même enregistrement, sans voix ni bruitages, donc très peu d'écart. La même musique jouée
+// sous une scène en a trop. C'est l'endroit qui dit si c'est l'opening ou l'ending : un premier épisode finit
+// souvent sur la musique de l'opening.
+// slack : la recherche rapide regarde un calage sur deux, et une trame à côté coûte presque 0,1
+const OFFICIAL = { minSec: 8, maxBer: 0.27, slack: 0.08 };
+export function locateOfficial(words, from, to, themes, duration) {
+  const a0 = frames(from);
+  const window = words.subarray(a0, frames(to));
+  const best = {};
+  for (const theme of themes) {
+    // Certains fichiers ont une seconde de vide de chaque côté des 90 s
+    const pad = theme.duration > 91 && theme.duration < 94 ? (theme.duration - 90) / 2 : 0;
+    for (const run of findCommon(window, theme.words, OFFICIAL)) {
+      const start = (a0 + run.a - run.b) / FP_FPS + pad;
+      const kind = start <= duration * 0.5 ? 'op' : start >= duration * 0.6 ? 'ed' : null;
+      const score = (0.5 - run.ber) * run.len;
+      if (!kind || score <= (best[kind]?.score || 0)) continue;
+      best[kind] = { kind, start: round2(Math.max(0, start)), end: round2(Math.min(duration, start + theme.duration - 2 * pad)), official: theme.slug || true, ber: round2(run.ber), score };
+    }
+  }
+  return Object.values(best).map(({ score, ...seg }) => seg);
+}
+
 // Sans aucune base de données : ce qui revient à l'identique d'un épisode à l'autre.
 // Un long passage suffit (générique) ; un court doit revenir dans deux autres épisodes.
 const REPEATS = [
@@ -161,7 +184,7 @@ export async function clearAudio() {
 
 // Range un morceau d'empreinte de l'épisode et dit ce qu'on y reconnaît.
 // trusted : passages sûrs venus des bases de données, qui servent de référence aux autres épisodes.
-export async function noteAudio({ seasonKey, episode, startSec, words, duration, trusted = [] }) {
+export async function noteAudio({ seasonKey, episode, startSec, words, duration, trusted = [], official = [] }) {
   const key = keyOf(seasonKey, episode);
   const size = frames(duration) + 32;
   let rec = await load(key);
@@ -181,15 +204,20 @@ export async function noteAudio({ seasonKey, episode, startSec, words, duration,
   const refs = (await Promise.all(others.map(load))).filter(Boolean);
 
   const to = (at + chunk.length) / FP_FPS;
-  const found = locateKnown(rec.words, Math.max(0, startSec - LOOKBACK_SEC), to, refs, duration);
-  const have = [...trusted, ...found, ...rec.segs];
-  found.push(...discoverRepeated(rec.words, to, refs, duration, have));
+  const from = Math.max(0, startSec - LOOKBACK_SEC);
+  // Les musiques officielles arrivent parfois après les premiers morceaux : on reprend alors tout ce qui a été entendu
+  const sure = official.length ? locateOfficial(rec.words, rec.withThemes ? from : 0, rec.withThemes ? to : duration, official, duration) : [];
+  if (official.length) rec.withThemes = true;
+  const isSure = (kind) => sure.some((s) => s.kind === kind) || rec.segs.some((s) => s.kind === kind && s.official);
+  const found = locateKnown(rec.words, from, to, refs, duration).filter((s) => !isSure(s.kind));
+  const have = [...sure, ...trusted, ...found, ...rec.segs];
+  found.push(...discoverRepeated(rec.words, to, refs, duration, have), ...sure);
 
-  for (const seg of [...found, ...trusted]) {
+  for (const seg of [...found, ...trusted.filter((t) => !isSure(t.kind))]) {
     const old = rec.segs.find((s) => s.kind === seg.kind);
-    if (old && Math.abs(old.start - seg.start) < 0.5) continue;
+    if (old && (old.official || !seg.official) && Math.abs(old.start - seg.start) < 0.5) continue;
     rec.segs = rec.segs.filter((s) => s !== old);
-    rec.segs.push({ kind: seg.kind, start: seg.start, end: seg.end });
+    rec.segs.push({ kind: seg.kind, start: seg.start, end: seg.end, ...(seg.official ? { official: true } : {}) });
   }
 
   const mid = rec.segs.find((s) => s.kind === 'intermission');

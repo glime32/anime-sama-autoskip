@@ -1,5 +1,17 @@
 # Journal
 
+## 2.4.0 · Musique · 23/12/2026
+
+### Nouveau
+- Openings et endings reconnus à leur musique officielle (AnimeThemes), dès le premier épisode d'une saison et sans aucune base. Au banc, sur 40 épisodes de cinq saisons : 40 openings sur 40, 39 endings sur 40 (le dernier épisode n'en a pas), à 0,1 s près. Environ 8 Mo téléchargés une fois par saison.
+- Deux bases qui se contredisent : seule la partie sur laquelle elles sont d'accord est sautée.
+
+### Corrigé
+- Une base seule se trompait d'opening une fois sur cinq (jusqu'à 90 s d'histoire sautées, par exemple S8E1). Quand la musique est connue, c'est l'oreille qui décide.
+- IntroDB reprend des horaires d'AniSkip : les deux ne comptent plus pour deux avis.
+- Un ending reconnu à l'oreille ne fait plus partir vers l'épisode suivant s'il reste une scène derrière.
+- Les résumés trouvés à l'oreille, perdus dans la 2.3.0, sont de retour.
+
 ## 2.3.0 · Relu · 23/12/2026
 
 ### Corrigé

@@ -67,6 +67,23 @@ test('21/12 « CT LA FIN DE L EPISODE POURTANT SA A PAS SKIP » : ending, scène
   assert.ok(Math.abs(s.suivant.t - 1400) < 0.5);
 });
 
+test('deux bases contraires : on saute ce qu elles ont en commun, et on ne file pas au suivant s il reste quelque chose', () => {
+  // S3E1 : IntroDB 21:24 → 22:54, AniSkip 21:55 → 23:50
+  const ts = { duration: 1432, intermissions: [], ending: { start: 1315, end: 1430, source: 'aniskip' }, meta: { edConflictCandidates: [{ start: 1284, end: 1374 }, { start: 1315, end: 1430 }] } };
+  const s = seance(ts);
+  s.t = 1270;
+  s.lire(1400);
+  assert.deepEqual(s.faits, [[1315, 1373]]);
+  assert.equal(s.suivant, null);
+});
+
+test('deux bases contraires sans rien en commun : un bouton, aucun saut', () => {
+  const s = seance({ duration: 1430, intermissions: [], opening: { start: 18, end: 108, source: 'introdb' }, meta: { opConflictCandidates: [{ start: 18, end: 108 }, { start: 138, end: 228 }] } });
+  s.lire(60);
+  assert.deepEqual(s.faits, []);
+  assert.equal(s.affiche, 'opening');
+});
+
 test('ending sans scène : épisode suivant dès la première seconde de l ending', () => {
   const s = seance(S2E9);
   s.t = 1290;

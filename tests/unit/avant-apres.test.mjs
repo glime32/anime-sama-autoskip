@@ -178,6 +178,30 @@ test('si la base lente ne répond jamais, les autres servent après 45 s', () =>
   assert.deepEqual(t.annonces().map((a) => a.texte), ['Opening passé']);
 });
 
+test('la musique officielle reconnue corrige une base fausse avant qu elle fasse sauter', () => {
+  const t = ouvrirTheatre();
+  t.commencer(seules(faux21), { audioKinds: ['op'] });
+  t.ordre('AUDIO_FOUND', { found: { segs: [] }, epoch: 0, endSec: 20 });
+  t.lire(24);
+  t.ordre('AUDIO_FOUND', { found: { segs: [] }, epoch: 0, endSec: 55 });
+  t.lire(40);
+  assert.deepEqual(t.annonces(), [], 'rien à 0:27');
+  t.ordre('AUDIO_FOUND', { found: { segs: [{ kind: 'op', start: 85, end: 175, official: 'OP2v1', ber: 0.12 }] }, epoch: 0, endSec: 100 });
+  t.lire(40);
+  assert.equal(t.annonces().length, 1);
+  assert.ok(Math.abs(t.annonces()[0].a - 174.8) < 0.5, `atterri à ${t.annonces()[0].a}`);
+});
+
+test('ending reconnu à l oreille avec presque deux minutes derrière : on va à la scène, pas à l épisode suivant', () => {
+  const t = ouvrirTheatre();
+  t.commencer(seules({ ending: { start: 1310.5, end: 1400.7, confidence: 0.8, source: 'aniskip' } }), { audioKinds: ['ed'] });
+  t.aller(1200);
+  t.ordre('AUDIO_FOUND', { found: { segs: [{ kind: 'ed', start: 1229.5, end: 1319.5, official: 'ED2v1', ber: 0.1 }] }, epoch: 0, endSec: 1245 });
+  t.lire(45);
+  assert.deepEqual(t.annonces().map((a) => a.texte), ['Ending passé']);
+  assert.ok(t.video.temps > 1319 && t.suivant() === null);
+});
+
 test('l oreille connaît l opening de la saison et ne l entend pas là où une base le dit : un bouton, pas un saut', () => {
   const t = ouvrirTheatre();
   t.commencer(seules(faux21), { audioKinds: ['op'] });

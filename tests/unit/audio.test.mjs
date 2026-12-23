@@ -12,7 +12,7 @@ globalThis.chrome = {
   }
 };
 
-const { noteAudio, findReplay } = await import('../../src/timestamps/audio-segments.js');
+const { noteAudio, findReplay, locateOfficial } = await import('../../src/timestamps/audio-segments.js');
 const { FP_RATE, FP_FPS, fingerprint, findCommon } = globalThis.asFingerprint;
 
 function noise(seed) {
@@ -90,4 +90,28 @@ test("une scène rejouée après l'eyecatch est comptée dans le saut", () => {
   const scene = music(6, 31);
   const words = episode(120, 32, [[44, scene], [50, jingle], [58, scene]]);
   assert.ok(Math.abs(findReplay(words, { start: 50, end: 58 }, 90) - 64) < 0.7);
+});
+
+test('musique officielle : trouvée quel que soit le calage, opening au début, ending à la fin', () => {
+  const song = music(60, 21);
+  const official = [{ kind: 'op', slug: 'OP1v1', duration: 60, words: fingerprint(song) }];
+  for (const at of [31, 31.013, 31.027, 31.05, 231.04]) {
+    const words = episode(300, 5, [[at, song]], 0.6);
+    const [seg] = locateOfficial(words, 0, 300, official, 300);
+    assert.ok(seg, `rien à ${at}`);
+    assert.equal(seg.kind, at < 100 ? 'op' : 'ed');
+    assert.ok(Math.abs(seg.start - at) < 0.15 && Math.abs(seg.end - at - 60) < 0.15, `${seg.start}→${seg.end}`);
+  }
+  assert.deepEqual(locateOfficial(episode(300, 6, []), 0, 300, official, 300), []);
+});
+
+test('musiques officielles arrivées après coup : ce qui a déjà défilé est réécouté', async () => {
+  const song = music(60, 22);
+  const words = episode(210, 9, [[20, song]]);
+  const official = [{ kind: 'op', slug: 'OP1v1', duration: 60, words: fingerprint(song) }];
+  const send = (i, plus = {}) => noteAudio({ seasonKey: 'tard', episode: 1, duration: 210, startSec: i / FP_FPS, words: [...words.subarray(i, i + 160)], ...plus });
+  for (let i = 0; i < 1600; i += 160) assert.deepEqual((await send(i)).segs, []);
+  const { segs } = await noteAudio({ seasonKey: 'tard', episode: 1, duration: 210, startSec: 0, words: [], official });
+  assert.equal(segs.length, 1);
+  assert.ok(Math.abs(segs[0].start - 20) < 0.15 && segs[0].official);
 });

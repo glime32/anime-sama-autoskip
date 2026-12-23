@@ -24,8 +24,9 @@ Extension Chrome (Manifest V3) pour Anime-Sama sur Helium Browser / Chromium (Li
 - **Écoute d'avance** (éteinte) : télécharge l'épisode suivant et ses voisins en 360p, compare le son et les images, et mesure les passages sans aucune base. Environ 100 Mo par épisode, pas encore validée.
 - **Reconnaissance audio locale** : chaque segment chargé par le lecteur donne une empreinte (environ 90 Ko par épisode, 5 épisodes gardés par saison).
   - Opening, eyecatch, ending et aperçu sont retrouvés d'un épisode à l'autre, même absents des bases ou mal placés.
-  - Sans aucune base : opening dès le 2e épisode vu, eyecatch au 3e.
-  - Limite : le tout premier épisode d'une saison sans base n'a rien à quoi se comparer, et les lecteurs MP4 (sans HLS) ne sont pas écoutés.
+  - Les musiques officielles de la saison ([AnimeThemes](https://animethemes.moe), environ 8 Mo une fois par saison) font reconnaître l'opening et l'ending dès le premier épisode, sans aucune base. Quand elles sont connues, c'est l'oreille qui décide, pas les bases.
+  - Sans musique officielle ni base : opening dès le 2e épisode vu, eyecatch au 3e.
+  - Limites : les lecteurs MP4 (sans HLS) ne sont pas écoutés, et un résumé que seules les images trahissent n'est connu que des bases.
 - **Préchargement optimisé** :
   - Préchargement HLS post-opening (tampon borné à 2 segments, libéré immédiatement après saut).
   - Préchargement chaud de l'épisode suivant avant l'ending (muet, mis en pause dès tampon prêt -> 0 % décodage GPU/VA-API, bascule sans rechargement d'iframe).
@@ -47,6 +48,9 @@ node --test tests/unit/*.test.mjs
 
 # Tests réels end-to-end dans une instance isolée d'Helium Browser
 node tests/e2e/essai.mjs my-hero-academia/saison2 19:576:3 16:612:32
+
+# Banc : note une version sur des épisodes dont les passages ont été relevés à l'œil
+node tests/banc/noter.mjs données/ . --sans-avance
 ```
 
 ## Raccourcis

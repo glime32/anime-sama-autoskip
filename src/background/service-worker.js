@@ -28,8 +28,9 @@ import {
 import { fuseTimestamps } from '../timestamps/fusion.js';
 import { decide } from '../timestamps/decision.js';
 import {
-  clearListening, foundFor, holdListening, measureShift, onListened, queuePlan, shiftFor, shiftTimestamps, startPlan, whenDecided
+  clearListening, foundFor, holdListening, measureShift, onListened, queuePlan, shiftFor, shiftTimestamps, startPlan, startThemes, whenDecided
 } from './listening.js';
+import { mayAsk, officialFor } from './official.js';
 import { noteAudio, clearAudio, seasonKinds } from '../timestamps/audio-segments.js';
 
 // Per-tab live status persisted in chrome.storage.session so MV3 service-worker sleep never wipes it
@@ -135,10 +136,11 @@ async function hear(payload) {
     if (await measureShift(listenKey, payload)) await tellTabs(listenKey, episode);
     return null;
   }
-  const found = await noteAudio(payload);
+  const official = (await officialFor(payload.malId, payload.malEpisode ?? episode))?.prints || [];
+  const found = await noteAudio({ ...payload, official });
   const key = `${seasonKey}:e${episode}`;
   for (const { kind, ...seg } of found.segs) {
-    await saveAudioVerifiedSegment(key, kind, { ...seg, source: 'audio', confidence: 0.96 });
+    await saveAudioVerifiedSegment(key, kind, { ...seg, source: 'audio', confidence: seg.official ? 0.98 : 0.96 });
   }
   return found;
 }
@@ -219,7 +221,9 @@ async function fetchAndFuseForEpisode(payload) {
     ? payload.actualDuration
     : null;
 
-  let rawBundle = await getCachedTimestamps(rawKey);
+  // Un épisode seulement entendu, dont les bases n'ont pas encore répondu, n'a rien d'autre en mémoire
+  const known = await getCachedTimestamps(rawKey);
+  let rawBundle = known && 'introDb' in known ? known : null;
 
   if (!rawBundle) {
     if (inflightTimestamps.has(rawKey)) {
@@ -254,6 +258,7 @@ async function fetchAndFuseForEpisode(payload) {
         inflightTimestamps.delete(rawKey);
       }
     }
+    if (known?.audioVerified) rawBundle = { ...rawBundle, audioVerified: known.audioVerified };
   }
 
   const [seasonOffsetSec, audioKinds, cachedSeasonKeys] = await Promise.all([
@@ -284,6 +289,15 @@ async function fetchAndFuseForEpisode(payload) {
     fused.meta.neighbours = heard.neighbours;
   }
   fused.meta.partial = Boolean(rawBundle?.partial) && !usable;
+
+  // Musiques officielles : ce que l'oreille saura reconnaître dans cet épisode, et ce qu'il n'a pas
+  const malEpisode = descriptor.malEpisode ?? descriptor.episode;
+  const official = (await getSettings()).audioThemeDetection ? await officialFor(descriptor.malId, malEpisode).catch(() => null) : null;
+  if (!official?.ready && listenKey && mayAsk(descriptor.malId, malEpisode)) {
+    rememberSerie(listenKey, descriptor.malId);
+    startThemes({ type: 'themes', malId: descriptor.malId, episodes: [malEpisode, malEpisode + 1], listenKey, episode: descriptor.episode });
+  }
+  fused.meta.absentThemes = official?.absent || [];
   if (actualDuration) noteDecision(descriptor, fused);
 
   return {
@@ -293,7 +307,7 @@ async function fetchAndFuseForEpisode(payload) {
     fused,
     seasonOffsetSec,
     seasonCachedCount: cachedSeasonKeys.size,
-    audioKinds
+    audioKinds: [...new Set([...audioKinds, ...(official?.kinds || [])])]
   };
 }
 
