@@ -62,7 +62,7 @@ function placeOf(kind, start, duration, kinds) {
   if (kind === 'ed') return at >= 0.6 ? 'ed' : null;
   return at >= 0.8 && !kinds.has('ed') ? 'ed' : null;
 }
-export function locateOfficial(words, from, to, themes, duration) {
+export function locateOfficial(words, from, to, themes, duration, search = OFFICIAL) {
   const a0 = frames(from);
   const window = words.subarray(a0, frames(to));
   const best = {};
@@ -71,7 +71,7 @@ export function locateOfficial(words, from, to, themes, duration) {
     // Rien à chercher là où cette musique ne peut pas être un générique
     if (!placeOf(theme.kind, Math.max(0, from - theme.duration), duration, kinds) && !placeOf(theme.kind, to, duration, kinds)) continue;
     const { pad = 0 } = theme;
-    for (const run of findCommon(window, theme.words, OFFICIAL)) {
+    for (const run of findCommon(window, theme.words, search)) {
       const start = (a0 + run.a - run.b) / FP_FPS + pad;
       const kind = placeOf(theme.kind, start, duration, kinds);
       const score = (0.5 - run.ber) * run.len;

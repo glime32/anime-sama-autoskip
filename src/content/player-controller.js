@@ -172,7 +172,12 @@
   }
 
   let described = '';
+  let listens = true;
   function refresh(fresh = false) {
+    if (listens === Boolean(state.timestamps?.meta?.measured)) {
+      listens = !listens;
+      toMain('SET_FS_CONFIG', { listen: listens });
+    }
     const list = currentPassages();
     if (fresh) skipper.reset(list);
     else skipper.update(list);
@@ -225,7 +230,7 @@
 
   let nextAsked = false;
   function prepareNext(t) {
-    if (nextAsked || !state.settings.preloadNextEpisode || !state.hasNextEpisode || video.paused || document.hidden) return;
+    if (nextAsked || !state.settings.preloadNextEpisode || !(state.hasNextEpisode || state.hasNextSeason) || video.paused || document.hidden) return;
     const lead = Math.max(15, Math.min(120, Number(state.settings.preloadLeadSeconds) || 45));
     const end = skipper.passages.find((p) => p.kind === 'ending')?.start ?? video.duration - 95;
     if (t < end - lead) return;
@@ -234,6 +239,7 @@
   }
 
   let slow = 0;
+  let aimed = null;
   function tick() {
     if (!video || preloading) return;
     const { currentTime: t, duration } = video;
@@ -252,6 +258,9 @@
       steady = t;
     }
     skipper.tick(t, { seeking: video.seeking, playing: !video.paused, settled: progress >= 3, canAdvance: canAdvance(), duration });
+    clearTimeout(aimed);
+    const wait = (skipper.nextStart(t) - t) / (video.playbackRate || 1);
+    if (!video.paused && !video.seeking && wait < 1) aimed = later(tick, wait * 1000 + 4);
     if (performance.now() - slow > 900) {
       slow = performance.now();
       watchBuffer();
@@ -454,6 +463,16 @@
       waitingSince = 0;
       if (ms > 400 && !preloading) log('attente', { ms });
     });
+    // Certaines vidéos s'arrêtent un dixième de seconde avant leur fin, sans jamais annoncer « ended » (Vidmoly, 2x25)
+    const stopped = () => {
+      if (preloading || leaving || !(durationTold > 300) || steady < durationTold - 2.5) return;
+      const at = steady;
+      later(() => {
+        const stuck = video === v && steady <= at + 0.3 && (v.paused || v.readyState < 3);
+        if (stuck && performance.now() - touched > 3000 && state.settings?.enabled && canAdvance()) nextEpisode('fin');
+      }, 1200);
+    };
+    for (const type of ['pause', 'waiting', 'stalled', 'emptied']) listen(v, type, stopped);
     listen(v, 'pause', () => { if (!preloading) log('pause'); });
     listen(v, 'play', () => {
       if (preloading) return;
@@ -525,6 +544,32 @@
     if (document.getElementById('resume-overlay')) toMain('DISMISS_RESUME_PROMPT', {});
   };
 
+  // On arrive ici tout seul, par un changement de page ou de lecteur : personne n'a appuyé sur lecture, on le fait.
+  // Dès qu'il touche au lecteur, c'est lui qui décide.
+  let starting = null;
+  function startAlone() {
+    if (starting) return;
+    const asked = performance.now();
+    let refused = false;
+    const push = () => {
+      const waited = performance.now() - asked;
+      const runs = video && !video.paused && video.readyState >= 3;
+      if (runs || touched > asked || waited > 25000) {
+        clearInterval(starting);
+        log(runs ? 'lecture_lancee' : 'lecture_pas_lancee', { ms: Math.round(waited), par_lui: touched > asked }, runs || touched > asked ? 'noter' : 'erreur');
+        toHost('STARTED', {});
+      } else if (!video || video.paused) {
+        toMain('PLAY', {});
+        if (video?.readyState >= 2) video.play().catch((e) => {
+          if (!refused) log('lecture_refusee', { texte: `${e.name} : ${e.message}` }, 'alerte');
+          refused = true;
+        });
+      }
+    };
+    starting = every(push, 300);
+    push();
+  }
+
   const orders = {
     INIT_CONFIG(p) {
       newEpisode(typeof p?.episodeIndex === 'number' ? p.episodeIndex : null);
@@ -542,7 +587,10 @@
       if (preloading) {
         drivePreload();
         startPreloadClock();
-      } else applyPrefs();
+      } else {
+        applyPrefs();
+        if (p?.autoTransitioned) startAlone();
+      }
       flushAudio();
     },
     UPDATE_TIMESTAMPS(p) {

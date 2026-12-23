@@ -18,11 +18,10 @@ export async function foundFor(listenKey, episode) {
   return (await chrome.storage.local.get(key))[key]?.[episode] || null;
 }
 
-async function saveFound({ season, episode, found, duration, neighbours, themes, early = false }) {
+async function saveFound({ season, episode, found, duration, neighbours, themes }) {
   const key = FOUND + season;
   const all = (await chrome.storage.local.get(key))[key] || {};
-  if (early && all[episode] && !all[episode].early) return;
-  all[episode] = { found, duration, neighbours, themes, early, at: Date.now() };
+  all[episode] = { found, duration, neighbours, themes, at: Date.now() };
   await chrome.storage.local.set({ [key]: all });
   const { as_seasons = [] } = await chrome.storage.local.get('as_seasons');
   if (as_seasons[0] !== key) {

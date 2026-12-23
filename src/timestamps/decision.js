@@ -41,7 +41,7 @@ export function decide({ found, base: told, duration }) {
       const sure = mine.theme || mine.votes >= 2 || agrees;
       if (sure || (mine.ber < 0.2 && mine.end - mine.start >= 60)) {
         // Même fin mais début plus tôt dans une fiche confirmée : l'écoute n'a pris le générique qu'en route
-        const longer = check.valid && theirs && near(mine.end, theirs.end + check.shift, 4) && theirs.start + check.shift < mine.start - 3 && theirs.end - theirs.start <= 100;
+        const longer = !mine.theme && check.valid && theirs && near(mine.end, theirs.end + check.shift, 4) && theirs.start + check.shift < mine.start - 3 && theirs.end - theirs.start <= 100;
         const c = seg(longer ? { start: theirs.start + check.shift, end: mine.end } : mine, 'ecoute', mine.theme || (mine.votes >= 2 && agrees) ? 0.99 : sure ? 0.97 : 0.9);
         say(kind, c, `${mine.theme ? 'musique officielle, ' : ''}${mine.votes} voix${theirs ? (agrees ? ', base d’accord' : ', base contredite') : ''}`);
         return c;
@@ -90,20 +90,18 @@ export function decide({ found, base: told, duration }) {
     }
   }
 
-  // Eyecatch, et la scène rejouée derrière
+  // Eyecatch, et la scène rejouée derrière. Les fiches se trompent d'au moins une seconde sur près de la moitié des
+  // eyecatchs : elles ne servent que si les images n'ont rien donné, ou pour départager une voix seule.
   const intermissions = [];
   const baseMid = b(base.intermissions?.[0]);
-  if (found.eyecatch && (found.eyecatch.votes >= 2 || (baseMid && near(found.eyecatch.start, baseMid.start, 8)))) {
-    const mid = { ...found.eyecatch };
-    // Certains eyecatchs ont deux moitiés, dont une seule est commune aux voisins
-    if (baseMid && near(mid.start, baseMid.start, 1.5) && baseMid.end - mid.end < 12) mid.end = Math.max(mid.end, baseMid.end);
-    else if (baseMid && near(mid.end, baseMid.end, 1.5) && mid.start - baseMid.start < 12) mid.start = Math.min(mid.start, baseMid.start);
-    intermissions.push(seg(mid, 'ecoute', 0.97));
-    say('eyecatch', mid, `${found.eyecatch.votes} voix${baseMid ? ', base d’accord' : ''}`);
+  const card = found.eyecatch;
+  if (card && (card.votes >= 2 || (baseMid && near(card.start, baseMid.start, 8)))) {
+    intermissions.push({ ...seg(card, 'ecoute', 0.97), ...(card.sharp ? { sharp: true } : {}) });
+    say('eyecatch', card, `${card.votes} voisins, mêmes images et même son${card.sharp ? ', bords à l’image près' : ''}${baseMid ? `, base à ${round2(baseMid.start - card.start)} s` : ''}`);
   } else if (baseMid) {
     intermissions.push(seg(baseMid, 'base', 0.94));
     say('eyecatch', baseMid, 'base confirmée');
-  } else if (found.eyecatch) say('eyecatch', null, `une seule voix à ${round2(found.eyecatch.start)} : pas sauté`);
+  } else if (card) say('eyecatch', null, `un seul voisin à ${round2(card.start)} : pas sauté`);
   if (intermissions[0]) {
     const replay = Math.max(found.replay && near(found.replay.start, intermissions[0].end, 3) ? found.replay.end : 0, baseMid?.recapEnd || 0);
     if (replay > intermissions[0].end + 2) {
@@ -136,9 +134,14 @@ export function decide({ found, base: told, duration }) {
     }
   }
 
+  // Un générique venu d'une base seule reste jugé comme en direct (passages.js) : ses rivales restent donc visibles
+  const rivals = (list) => (list || []).map((s) => (check.valid ? moved(s, check.shift) : s));
   return {
     duration: round2(duration), recap, opening, postOpRecap, intermissions, ending, postCredits, preview,
-    meta: { ...(base.meta || {}), analysed: true, baseValid: check.valid, baseShift: round2(check.shift), opConflictCandidates: [], edConflictCandidates: [] },
+    meta: {
+      ...(base.meta || {}), analysed: true, baseValid: check.valid, baseShift: round2(check.shift),
+      opConflictCandidates: rivals(base.meta?.opConflictCandidates), edConflictCandidates: rivals(base.meta?.edConflictCandidates)
+    },
     journal
   };
 }
@@ -160,7 +163,11 @@ export async function pourLeBanc({ eps, tous, lire, bases, themes: raw, fuseTime
     const ep = get(n);
     const { brut, d } = bases(n);
     const base = fuseTimestamps({ ...brut, actualDuration: ep.duration, descriptor: d });
-    out[n] = decide({ found: analyzeEpisode(ep, around(n), { themes: themesOf(n), known }), base, duration: ep.duration });
+    const here = themesOf(n);
+    out[n] = decide({ found: analyzeEpisode(ep, around(n), { themes: here, known }), base, duration: ep.duration });
+    const has = (l, kind) => l.some((t) => t.kind === kind);
+    out[n].meta.absentThemes = ['op', 'ed'].filter((k) => has(list, k) && !has(here, k));
+    out[n].oreille = { kinds: [...new Set(here.map((t) => t.kind))], until: ep.duration };
   }
   return out;
 }

@@ -16,6 +16,7 @@ import {
   saveSeasonOffset
 } from '../shared/storage.js';
 import { resolveEpisodeDescriptor } from '../catalog/resolver.js';
+import { episodeKind } from '../catalog/filler.js';
 import {
   fetchIntroDb,
   fetchAniSkip,
@@ -30,6 +31,8 @@ import { decide } from '../timestamps/decision.js';
 import {
   clearListening, foundFor, holdListening, measureShift, onListened, queuePlan, shiftFor, shiftTimestamps, startPlan, startThemes, whenDecided
 } from './listening.js';
+import { measuredFor } from './measured.js';
+import { mayListen } from './network.js';
 import { mayAsk, officialFor } from './official.js';
 import { noteAudio, clearAudio, seasonKinds } from '../timestamps/audio-segments.js';
 
@@ -115,10 +118,13 @@ whenDecided(tellTabs);
 // L'onglet donne les adresses des épisodes voisins ; tout le reste se passe dans la page cachée
 async function prepare({ pathname, title, episodeIndex, episodeLabel, sources, later }) {
   const settings = await getSettings();
-  if (!settings.enabled || !settings.listenAhead) return false;
+  if (!(await mayListen(settings))) return false;
   const descriptor = await describe({ pathname, title, episodeIndex, episodeLabel });
-  if (!descriptor?.seasonKey) return false;
-  const plan = { season: listenKeyOf(descriptor), episode: descriptor.episode, malId: descriptor.malId || null, sources };
+  if (!descriptor?.seasonKey || (await measuredFor(descriptor.malId, descriptor.malEpisode ?? descriptor.episode, descriptor.lang))) return false;
+  const plan = {
+    season: listenKeyOf(descriptor), episode: descriptor.episode, sources,
+    malId: descriptor.malId || null, malShift: (descriptor.malEpisode ?? descriptor.episode) - descriptor.episode
+  };
   rememberSerie(plan.season, plan.malId);
   if (later) queuePlan(plan);
   else await startPlan(plan);
@@ -132,6 +138,7 @@ async function hear(payload) {
   const { seasonKey, episode } = payload;
   if (!seasonKey || !Number.isInteger(episode) || !Array.isArray(payload.words)) return null;
   const { listenKey } = payload;
+  if (await measuredFor(payload.malId, payload.malEpisode ?? episode, listenKey?.split(':').pop(), payload.duration)) return null;
   if (listenKey && (await foundFor(listenKey, episode))) {
     if (await measureShift(listenKey, payload)) await tellTabs(listenKey, episode);
     return null;
@@ -274,7 +281,8 @@ async function fetchAndFuseForEpisode(payload) {
 
   const listenKey = listenKeyOf(descriptor);
   descriptor.listenKey = listenKey;
-  const heard = listenKey ? await foundFor(listenKey, descriptor.episode) : null;
+  const measured = await measuredFor(descriptor.malId, descriptor.malEpisode ?? descriptor.episode, descriptor.lang, actualDuration);
+  const heard = measured || (listenKey ? await foundFor(listenKey, descriptor.episode) : null);
   const shift = heard && actualDuration ? await shiftFor(listenKey, descriptor.episode, actualDuration) : undefined;
   // Durée différente et calage pas encore mesuré : ces horaires-là viendraient peut-être d'un autre montage
   const usable = heard && (!actualDuration || Math.abs(actualDuration - heard.duration) <= 3 || shift !== undefined);
@@ -290,15 +298,16 @@ async function fetchAndFuseForEpisode(payload) {
   });
   if (usable) {
     fused = shiftTimestamps(decide({ found: heard.found, base: fused, duration: heard.duration }), shift || 0);
-    fused.meta.early = heard.early;
     fused.meta.neighbours = heard.neighbours;
+    fused.meta.measured = Boolean(measured);
   }
   fused.meta.partial = Boolean(rawBundle?.partial) && !usable;
 
   // Musiques officielles : ce que l'oreille saura reconnaître dans cet épisode, et ce qu'il n'a pas
   const malEpisode = descriptor.malEpisode ?? descriptor.episode;
-  const official = (await getSettings()).audioThemeDetection ? await officialFor(descriptor.malId, malEpisode).catch(() => null) : null;
-  if (!official?.ready && listenKey && mayAsk(descriptor.malId, malEpisode)) {
+  const settled = usable && measured;
+  const official = settled || ((await getSettings()).audioThemeDetection ? await officialFor(descriptor.malId, malEpisode).catch(() => null) : null);
+  if (!settled && !official?.ready && listenKey && mayAsk(descriptor.malId, malEpisode)) {
     rememberSerie(listenKey, descriptor.malId);
     startThemes({ type: 'themes', malId: descriptor.malId, episodes: [malEpisode, malEpisode + 1], listenKey, episode: descriptor.episode });
   }
@@ -467,6 +476,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case MSG.FETCH_TIMESTAMPS: {
         const result = await fetchAndFuseForEpisode(msg.payload || {});
         sendResponse(result);
+        break;
+      }
+
+      case MSG.EPISODE_KIND: {
+        const descriptor = (await getSettings()).showEpisodeKind ? await describe(msg.payload || {}) : null;
+        sendResponse({ ok: true, found: descriptor ? await episodeKind(descriptor) : null });
         break;
       }
 

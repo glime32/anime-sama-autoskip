@@ -1,7 +1,7 @@
 // Écoute les épisodes d'une saison à l'avance (variante 360p) et en tire une empreinte : son et images.
 // Puis compare chaque épisode à ses voisins. Tourne à part, sans jamais toucher au lecteur.
 import '../timestamps/fingerprint.js';
-import { analyzeEpisode, findOpeningByTheme, IMG_FPS, IMG_SIZE } from '../timestamps/episode-analysis.js';
+import { analyzeEpisode, IMG_FPS, IMG_SIZE, NEAR_CUT, sharpEdge } from '../timestamps/episode-analysis.js';
 import { coversEpisode, fetchThemeList, printsOf } from '../timestamps/themes.js';
 import { createDemuxer } from './demux.js';
 import { openPlaylist, readBytes } from './source.js';
@@ -9,7 +9,9 @@ import { clear, get, put, savePrint } from './store.js';
 
 const { FP_RATE, FP_SIZE, FP_HOP, FP_FPS, fingerprint } = globalThis.asFingerprint;
 const MAX_BANDWIDTH = 1800000;
-const PARALLEL = 3;
+// Un épisode écouté coûte une quinzaine de secondes de processeur : étalées sur deux minutes, jamais d'un coup, sur un
+// portable posé sur des genoux
+const REST = 7;
 const AUDIO_BLOCK_SEC = 40;
 
 const memory = new Map();
@@ -41,22 +43,27 @@ async function gate(signal) {
   signal.throwIfAborted();
 }
 
+// Fait un morceau de travail, puis se repose sept fois plus longtemps : au plus un huitième d'un cœur
+async function gently(work, signal) {
+  const started = performance.now();
+  const result = await work();
+  await new Promise((r) => setTimeout(r, Math.min(8000, REST * (performance.now() - started))));
+  signal.throwIfAborted();
+  return result;
+}
+
 // --- images : luminance moyenne sur 16×9 cases, la dernière image de chaque demi-seconde
 
-function pictureTaker(images, origin) {
-  let last = null;
-  let index = -1;
+// Réduit une image et la referme
+function reducer() {
   let plane = null;
-  let work = Promise.resolve();
-  const take = async (frame, at) => {
+  return async (frame, cells, o) => {
     try {
-      const w = frame.codedWidth;
-      const vw = frame.visibleRect?.width || w;
+      const vw = frame.visibleRect?.width || frame.codedWidth;
       const vh = frame.visibleRect?.height || frame.codedHeight;
       const size = frame.allocationSize();
       if (!plane || plane.length < size) plane = new Uint8Array(size);
       const [luma] = await frame.copyTo(plane);
-      const o = at * IMG_SIZE;
       for (let y = 0; y < 9; y++) {
         const y0 = Math.floor((y * vh) / 9);
         const y1 = Math.floor(((y + 1) * vh) / 9);
@@ -69,18 +76,25 @@ function pictureTaker(images, origin) {
             const line = luma.offset + r * luma.stride;
             for (let c = x0; c < x1; c += 2) { sum += plane[line + c]; n++; }
           }
-          images[o + y * 16 + x] = Math.round(sum / n);
+          cells[o + y * 16 + x] = Math.round(sum / n);
         }
       }
     } finally {
       frame.close();
     }
   };
+}
+
+function pictureTaker(images, origin) {
+  const reduce = reducer();
+  let last = null;
+  let index = -1;
+  let work = Promise.resolve();
   const finish = () => {
     if (!last) return;
     const [frame, at] = [last, index];
     last = null;
-    if (at >= 0 && (at + 1) * IMG_SIZE <= images.length) work = work.then(() => take(frame, at)).catch(() => {});
+    if (at >= 0 && (at + 1) * IMG_SIZE <= images.length) work = work.then(() => reduce(frame, images, at * IMG_SIZE)).catch(() => {});
     else frame.close();
   };
   return {
@@ -184,7 +198,7 @@ async function printOf(season, episode) {
   return memory.get(key) || null;
 }
 
-async function listen({ season, episode, sources, early }, signal) {
+async function listen({ season, episode, sources }, signal) {
   const ready = await printOf(season, episode);
   if (ready) return ready;
   for (const source of sources) {
@@ -196,39 +210,25 @@ async function listen({ season, episode, sources, early }, signal) {
     const sound = soundReader(words, origin);
     const video = videoReader(images, origin);
     const demuxer = createDemuxer();
-    const waiting = [];
-    const queue = playlist.segments.slice();
-    let end = 0;
-    let told = false;
     let bytes = 0;
     const started = performance.now();
-    while (queue.length || waiting.length) {
+    for (const { url } of playlist.segments) {
       await gate(signal);
-      while (waiting.length < PARALLEL && queue.length) {
-        const s = queue.shift();
-        const p = readBytes(s.url, { signal }).then((data) => ({ s, data }));
-        p.catch(() => {});
-        waiting.push(p);
-      }
-      const { s, data } = await waiting.shift();
+      const data = await readBytes(url, { signal });
       bytes += data.byteLength;
-      const d = demuxer.push(data);
-      if (origin.value === null) origin.value = Math.min(d.audioPts ?? Infinity, d.videoPts ?? Infinity);
-      await sound.feed(d.audio, d.audioPts);
-      await video.feed(d.video);
-      end = s.start + s.duration;
-      if (early && !told && end > 200) {
-        told = true;
-        await sound.end();
-        await early({ episode, duration: playlist.duration, words: words.slice(0, Math.floor(end * FP_FPS)), images: null });
-      }
+      await gently(async () => {
+        const d = demuxer.push(data);
+        if (origin.value === null) origin.value = Math.min(d.audioPts ?? Infinity, d.videoPts ?? Infinity);
+        await sound.feed(d.audio, d.audioPts);
+        await video.feed(d.video);
+      }, signal);
     }
     await sound.end();
     await video.feed(demuxer.flush());
     const seen = await video.end();
     const print = {
       key: keyOf(season, episode), season, episode, words,
-      images: seen ? images : null, duration: playlist.duration, source: source.name
+      images: seen ? images : null, duration: playlist.duration, source: source.name, origin: origin.value
     };
     await savePrint(print);
     memory.set(print.key, print);
@@ -237,6 +237,61 @@ async function listen({ season, episode, sources, early }, signal) {
   }
   report('deaf', { season, episode });
   return null;
+}
+
+// --- bords d'un eyecatch, à l'image près : seuls les morceaux autour sont relus, avec toutes leurs images
+
+async function cutsAround(print, sources, times, signal) {
+  const source = sources.find((s) => s.name === print.source) || sources[0];
+  const playlist = await openPlaylist(source.url, { signal });
+  const reduce = reducer();
+  const found = [];
+  for (const [side, at] of Object.entries(times)) {
+    // Les morceaux sont coupés aux images clés : leur vrai début s'écarte parfois de la playlist
+    const wanted = playlist.segments.filter((s) => s.start < at + NEAR_CUT + 1 && s.start + s.duration > at - NEAR_CUT - 4);
+    const demuxer = createDemuxer();
+    const units = [];
+    for (const s of wanted) units.push(...demuxer.push(await readBytes(s.url, { signal })).video);
+    units.push(...demuxer.flush());
+    let before = null;
+    const jumps = [];
+    let work = Promise.resolve();
+    const look = async (frame) => {
+      const t = frame.timestamp / 1e6 - print.origin;
+      if (Math.abs(t - at) > NEAR_CUT) { frame.close(); return; }
+      const cells = new Uint8Array(IMG_SIZE);
+      await reduce(frame, cells, 0);
+      if (before) jumps.push({ t, gap: cells.reduce((sum, v, k) => sum + Math.abs(v - before[k]), 0) / IMG_SIZE });
+      before = cells;
+    };
+    const decoder = new VideoDecoder({ output: (f) => { work = work.then(() => look(f)).catch(() => f.close()); }, error: () => {} });
+    let started = false;
+    for (const u of units) {
+      if (decoder.state === 'closed') break;
+      if (!started) {
+        if (!u.key || !u.codec) continue;
+        decoder.configure({ codec: u.codec });
+        started = true;
+      }
+      while (decoder.decodeQueueSize > 40) await new Promise((r) => setTimeout(r, 4));
+      decoder.decode(new EncodedVideoChunk({ type: u.key ? 'key' : 'delta', timestamp: Math.round(u.pts * 1e6), data: u.data }));
+    }
+    if (decoder.state === 'configured') await decoder.flush().catch(() => {});
+    await work;
+    if (decoder.state !== 'closed') decoder.close();
+    found.push(sharpEdge(jumps, side));
+  }
+  return found;
+}
+
+async function sharpen(print, sources, card, signal) {
+  const rough = `${card.start}→${card.end}`;
+  const before = (await get('found', print.key))?.found.eyecatch;
+  if (before?.sharp && before.rough === rough) return { ...before, votes: card.votes, seen: card.seen };
+  const [start, end] = await cutsAround(print, sources, { start: card.start, end: card.end }, signal).catch(() => [null, null]);
+  signal.throwIfAborted();
+  report('edges', { season: print.season, episode: print.episode, before: [card.start, card.end], after: [start, end] });
+  return { ...card, start: start ?? card.start, end: end ?? card.end, sharp: start !== null && end !== null, rough };
 }
 
 // --- génériques officiels
@@ -277,7 +332,7 @@ async function prepareThemes({ type, ...request }) {
 
 // --- analyse
 
-async function analyse(season, episode, malId) {
+async function analyse({ season, malId, malShift = 0, sources, stop }, episode) {
   const ep = await printOf(season, episode);
   if (!ep) return null;
   const neighbours = [];
@@ -288,9 +343,11 @@ async function analyse(season, episode, malId) {
     const f = await get('found', keyOf(season, episode + d));
     if (f) known[episode + d] = f.found;
   }
-  const themes = await themesFor(malId, episode);
-  const { op, ed, eyecatch, replay, recaps, preview } = analyzeEpisode(ep, neighbours, { themes, known });
-  const found = { op, ed, eyecatch, replay, recaps, preview };
+  const themes = await themesFor(malId, episode + malShift);
+  const found = await gently(async () => analyzeEpisode(ep, neighbours, { themes, known }), stop.signal);
+  if (found.eyecatch?.votes >= 2 && ep.images && Number.isFinite(ep.origin) && sources[episode]?.length) {
+    found.eyecatch = await sharpen(ep, sources[episode], found.eyecatch, stop.signal);
+  }
   await put('found', { key: keyOf(season, episode), found });
   return { found, duration: ep.duration, neighbours: neighbours.map((n) => n.episode), themes: themes.map((t) => t.slug) };
 }
@@ -307,34 +364,35 @@ async function follow(plan) {
   current?.stop.abort();
   const me = { ...plan, stop: new AbortController() };
   current = me;
-  const { season, episode, malId } = me;
+  const { season, episode } = me;
   const { signal } = me.stop;
-  const tell = async (n) => {
-    const r = await analyse(season, n, malId);
-    signal.throwIfAborted();
-    if (r && n >= episode) report('found', { season, episode: n, ...r });
+  // Les voisins d'abord : leurs génériques servent à reconnaître résumés et aperçus de celui-ci. Les plus loin gardent
+  // ce qui a déjà été trouvé pour eux.
+  const settle = async () => {
+    for (const n of [episode - 2, episode - 1, episode + 2, episode + 1, episode]) {
+      const asked = n === episode || n === episode + 1;
+      if (!asked && (await get('found', keyOf(season, n)))) continue;
+      const r = await analyse(me, n);
+      signal.throwIfAborted();
+      if (r && asked) report('found', { season, episode: n, ...r });
+    }
   };
-  const hear = (n, early) => (me.sources[n]?.length ? listen({ season, episode: n, sources: me.sources[n], early }, signal) : null);
   try {
-    await hear(episode, async (start) => {
-      const themes = await themesFor(malId, episode);
-      const op = findOpeningByTheme(start, themes);
-      if (op) report('found', { season, episode, found: { op }, duration: start.duration, neighbours: [], themes: themes.map((t) => t.slug), early: true });
-    });
-    await tell(episode);
-    if (await hear(episode + 1)) {
-      await tell(episode + 1);
-      await tell(episode);
+    let ready = 0;
+    let stale = false;
+    for (const n of [episode, episode + 1, episode - 1, episode + 2, episode - 2]) {
+      if (!me.sources[n]?.length) continue;
+      // Avant un téléchargement de plus, on dit ce qu'on sait déjà ; à moins de trois épisodes, rien d'utile
+      if (stale && ready >= 3 && !(await printOf(season, n))) {
+        await settle();
+        stale = false;
+      }
+      if (await listen({ season, episode: n, sources: me.sources[n] }, signal)) {
+        ready++;
+        stale = true;
+      }
     }
-    if (await hear(episode - 1)) {
-      await analyse(season, episode - 1, malId);
-      await tell(episode);
-    }
-    if (await hear(episode + 2)) {
-      await analyse(season, episode + 2, malId);
-      await tell(episode + 1);
-      await tell(episode);
-    }
+    if (stale) await settle();
     for (const k of memory.keys()) if (![-2, -1, 0, 1, 2].some((d) => k === keyOf(season, episode + d))) memory.delete(k);
     report('idle', { season, episode });
   } catch (e) {

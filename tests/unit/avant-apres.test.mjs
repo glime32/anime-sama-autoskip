@@ -247,6 +247,77 @@ test('la suite est préchargée avant l ending, et demandée une seule fois', ()
   assert.equal(t.journal.filter((l) => l.e === 'suite_demandee').length, 1);
 });
 
+// 23/12, 11 h 15 à 11 h 54 : avec la 2.5.2, puis avec la version actuelle
+const v252 = version('v2.5.2');
+const deux = v252('manifest.json') === null ? [[undefined, true]] : [[v252, false], [undefined, true]];
+
+test('23/12 11 h 54 « sa a affiché 0.5seconde l eyecatch » : 3x02, plus une seule image du logo', () => {
+  for (const [lire, bon] of deux) {
+    // La fiche dit 725 → 733 ; mesuré à l'image : 725,099 → 733,107
+    const mesure = { start: 725.099, end: 733.107, source: 'ecoute', sharp: true };
+    const t = ouvrirTheatre({ lire });
+    t.commencer(bon ? horaires({ intermissions: [mesure] }) : { ...horaires({ intermissions: [{ start: 725, end: 733, source: 'anime-skip' }] }), meta: {} });
+    t.aller(715);
+    let logo = 0;
+    for (let i = 0; i < 400; i++) {
+      t.avancer(50);
+      if (!t.video.seeking && t.video.temps >= 725.099 && t.video.temps < 733.107) logo += 0.05;
+    }
+    assert.equal(logo === 0, bon, `logo affiché ${logo.toFixed(2)} s`);
+    assert.ok(t.video.temps > 733);
+  }
+});
+
+test('23/12 11 h 29 « c allé la plutot que d avoir lancé » : arrivé tout seul sur un épisode, la lecture part', () => {
+  for (const [lire, bon] of deux) {
+    const t = ouvrirTheatre({ lire });
+    t.regler({ timestamps: horaires({}), autoTransitioned: true });
+    t.avancer(3000);
+    assert.equal(!t.video.paused, bon);
+  }
+});
+
+test('23/12 11 h 29 « et prechargé » : au dernier épisode, la saison suivante est préparée', () => {
+  for (const [lire, bon] of deux) {
+    const t = ouvrirTheatre({ lire });
+    t.commencer(horaires(S2E22), { hasNextEpisode: false, hasNextSeason: true });
+    t.aller(1150);
+    t.lire(60);
+    assert.equal(t.recu.some((m) => m.event === 'TRIGGER_PRELOAD_NEXT'), bon);
+  }
+});
+
+test('Vidmoly, 2x25 : la vidéo cale un dixième avant sa fin sans dire « terminé », la suite part quand même', () => {
+  for (const [lire, bon] of deux) {
+    const t = ouvrirTheatre({ lire, duree: 1400.15 });
+    t.commencer({ ...horaires({}), duration: 1400.15 });
+    t.aller(1392);
+    t.lire(8);
+    t.video.pause();
+    t.avancer(3000);
+    assert.equal(Boolean(t.suivant()), bon);
+  }
+  // Une pause à lui, au même endroit, reste une pause
+  const t = ouvrirTheatre({ duree: 1400.15 });
+  t.commencer({ ...horaires({}), duration: 1400.15 });
+  t.aller(1392);
+  t.lire(7);
+  t.toucher();
+  t.video.pause();
+  t.avancer(8000);
+  assert.equal(t.suivant(), null);
+});
+
+test('arrivé tout seul, mais il a mis pause lui-même : la lecture n est pas relancée', () => {
+  const t = ouvrirTheatre();
+  t.regler({ timestamps: horaires({}), autoTransitioned: true });
+  t.avancer(400);
+  t.toucher();
+  t.video.pause();
+  t.avancer(5000);
+  assert.equal(t.video.paused, true);
+});
+
 test('annuler (touche U) ramène au début du passage et ne le saute plus', () => {
   const t = jouer(undefined, S2E9, (x) => {
     x.lire(8);

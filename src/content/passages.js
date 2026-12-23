@@ -28,7 +28,9 @@
   function doubt(kind, seg, ts, { kinds = [], until = 0, waiting = false } = {}) {
     const m = ts.meta || {};
     if (seg.overStory) return 'sur une scène';
-    if (m.analysed || seg.source === 'audio') return null;
+    if (seg.source === 'audio' || seg.source === 'ecoute') return null;
+    // Épisode écouté en entier à l'avance : une musique connue qu'on n'y a pas trouvée n'y est pas
+    if (m.analysed) until = Infinity;
     const [theme, conflict] = kind === 'opening' ? ['op', m.opConflictCandidates] : ['ed', m.edConflictCandidates];
     // Une fiche découpée à la main se trompe rarement, mais elle se trompe (Mushoku Tensei E3, 95 s) : il lui faut
     // l'accord d'une autre base, ou celui de l'oreille
@@ -75,7 +77,9 @@
     if (opening) add('opening', opening.start, opening.end, modeOf('opening', settings.skipOpening), { doubt: doubts.opening, exact: Boolean(opening.official) });
     if (ts.postOpRecap) add('post-op-recap', ts.postOpRecap.start, ts.postOpRecap.end, settings.skipRecap);
     for (const m of ts.intermissions || []) {
-      add('intermission', m.start, m.end, settings.skipIntermission, { exact: m.source === 'audio' });
+      // Bords connus à l'image près, mais dans une autre copie de l'épisode, parfois décalée d'une image : on part deux
+      // images avant le carton et on arrive une image après
+      add('intermission', m.start, m.end + (m.sharp ? 0.04 : 0), settings.skipIntermission, { exact: m.source === 'audio', lead: m.sharp ? 0.1 : LEAD });
       if (m.recapEnd) add('replay', m.end, m.recapEnd, settings.skipRecap);
     }
     if (ending) add('ending', ending.start, ending.end, modeOf('ending', settings.skipEnding), { scene, doubt: doubts.ending, exact: Boolean(ending.official) });
@@ -251,6 +255,12 @@
       get passages() { return passages; },
       get pending() { return pending; },
       stateOf: (id) => states.get(id)?.phase || 'armed',
+      // Le prochain instant où un saut doit partir : la position n'est relue que quatre fois par seconde, le lecteur
+      // pose un minuteur dessus
+      nextStart(t) {
+        const p = passages.find((x) => x.mode === 'auto' && x.start - (x.lead ?? LEAD) > t && stateOf(x).phase === 'armed');
+        return p ? p.start - (p.lead ?? LEAD) : Infinity;
+      },
 
       // Horaires affinés en cours de route : ce qu'il a bloqué ou déjà passé le reste, et un passage
       // nouveau à l'endroit où il s'est mis lui-même ne l'en chasse pas
@@ -284,7 +294,7 @@
         if (pending) return check(t, seeking);
         if (seeking || left) return undefined;
 
-        const here = passages.find((p) => t >= p.start - LEAD && t < p.stop - (p.kind === 'preview' ? 0 : 0.3) && stateOf(p).phase !== 'done');
+        const here = passages.find((p) => t >= p.start - (p.lead ?? LEAD) && t < p.stop - (p.kind === 'preview' ? 0 : 0.3) && stateOf(p).phase !== 'done');
         if (!here) return prompt(null);
         const s = stateOf(here);
         if (s.phase === 'blocked') {

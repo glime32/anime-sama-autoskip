@@ -342,7 +342,10 @@
     listenChain = listenChain.then(() => fingerprintSegment(idx, startSec, audio.data)).catch(() => {});
   }
 
+  // Épisode déjà mesuré : rien à y reconnaître, le son n'est pas analysé
+  let listening = true;
   async function fingerprintSegment(idx, startSec, aac) {
+    if (!listening) return;
     const ctx = new OfflineAudioContext(1, 1, FP_RATE);
     const decoded = await ctx.decodeAudioData(aac);
     const left = decoded.getChannelData(0);
@@ -860,6 +863,7 @@
         if (typeof payload?.hostIsFullscreen === 'boolean') {
           hostIsFullscreen = payload.hostIsFullscreen;
         }
+        if (typeof payload?.listen === 'boolean') listening = payload.listen;
         if (typeof payload?.skipSiteIntro === 'boolean') {
           skipSiteIntroEnabled = payload.skipSiteIntro;
           syncSiteIntroStyle();

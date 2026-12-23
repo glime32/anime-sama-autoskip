@@ -95,7 +95,8 @@
     return Math.max(0, fallbackPlayerIdx);
   }
 
-  function resolveRawLink(rawUrl) {
+  // token : celui d'une autre page que celle-ci
+  function resolveRawLink(rawUrl, token = null) {
     return new Promise((resolve) => {
       if (!rawUrl || typeof rawUrl !== 'string') {
         resolve(null);
@@ -105,7 +106,7 @@
         resolve(rawUrl.replace(/vidmoly\.(to|net)/g, 'vidmoly.biz'));
         return;
       }
-      if (typeof window.resoudreLien === 'function') {
+      if (token === null && typeof window.resoudreLien === 'function') {
         try {
           window.resoudreLien(rawUrl, (realUrl) => {
             resolve(realUrl ? realUrl.replace(/vidmoly\.(to|net)/g, 'vidmoly.biz') : null);
@@ -116,7 +117,7 @@
         }
       }
       const id = rawUrl.slice(5);
-      const jeton = window.epsJeton || '';
+      const jeton = token ?? (window.epsJeton || '');
       fetch('/api/lien.php?j=' + encodeURIComponent(jeton) + '&l=' + encodeURIComponent(id), {
         credentials: 'same-origin'
       })
@@ -146,26 +147,117 @@
     return out;
   }
 
-  // Premiers épisodes de la saison suivante, lus dans sa page
-  async function nextSeasonSources(count) {
+  // La saison suivante, lue dans sa page (gardée : son jeton vaut 24 h)
+  const seasons = new Map();
+  async function readNextSeason() {
     const next = window.ctSaisonSuivante;
     if (!next?.url) return null;
+    if (seasons.has(next.url)) return seasons.get(next.url);
     const html = await (await fetch(next.url, { credentials: 'same-origin' })).text();
-    const token = html.match(/epsJeton\s*=\s*["']([^"']+)/)?.[1];
-    const meta = JSON.parse(html.match(/epsMeta\s*=\s*(\{.*?\});/)?.[1] || '{}');
+    const json = (pattern, fallback) => {
+      try { return JSON.parse(html.match(pattern)[1]); } catch { return fallback; }
+    };
     const lists = [...html.matchAll(/var eps\d+\s*=\s*(\[[^\]]*\])/g)].map((m) => {
       try { return JSON.parse(m[1].replace(/,\s*\]$/, ']')); } catch { return []; }
     });
+    const pathname = new URL(next.url, location.href).pathname;
+    const total = Math.max(0, ...lists.map((l) => l.length));
+    // Films et épisodes aux noms spéciaux (« 12.5 », « OAV ») : seule la vraie page sait les ranger
+    const calls = html.replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->/g, '').match(/\b(?:creerListe|newSPF?|finirListe)\s*\([^)]*\)/g) || [];
+    const season = {
+      pathname, name: next.nom || '', lists, total, meta: json(/epsMeta\s*=\s*(\{.*?\});/, {}),
+      token: html.match(/epsJeton\s*=\s*["']([^"']+)/)?.[1] || '', next: json(/ctSaisonSuivante\s*=\s*(\{.*?\});/, null),
+      plain: total > 0 && !/\/films?\d*\//i.test(pathname) && calls.every((c) => /^finirListe\s*\(\s*1\s*\)$/.test(c))
+    };
+    seasons.set(next.url, season);
+    return season;
+  }
+
+  // Un épisode de cette saison-là, chez son lecteur préféré s'il y est
+  async function resolveInSeason(season, epIdx, preferredHostName) {
+    window.epsMeta = Object.assign(window.epsMeta || {}, season.meta);
+    const able = season.lists.map((l, k) => ({ k, raw: l[epIdx], ...getHostInfoForLink(l[epIdx]) })).filter((x) => x.raw && !x.dead);
+    const pick = able.find((x) => x.name?.toLowerCase() === preferredHostName?.toLowerCase()) || able[0];
+    const url = pick && (await resolveRawLink(pick.raw, season.token));
+    return url ? { url, playerIndex: pick.k, playerName: pick.name, playerHost: pick.host } : null;
+  }
+
+  async function nextSeasonSources(count) {
+    const season = await readNextSeason();
+    if (!season) return null;
     const sources = {};
-    for (let i = 0; i < count; i++) {
-      const raw = lists.map((l) => l[i]).find((r) => typeof r === 'string' && /uqload/i.test(meta[r.slice(5)]?.[0] || r));
-      if (!raw) continue;
-      const url = raw.startsWith('lien:')
-        ? (await (await fetch(`/api/lien.php?j=${encodeURIComponent(token || '')}&l=${encodeURIComponent(raw.slice(5))}`, { credentials: 'same-origin' })).json())?.u
-        : raw;
-      if (url) sources[i] = [{ name: 'Uqload', url }];
+    for (let i = 0; i < Math.min(count, season.total); i++) {
+      const light = await resolveInSeason(season, i, 'Uqload');
+      if (/uqload/i.test(light?.playerName || '')) sources[i] = [{ name: light.playerName, url: light.url }];
     }
-    return { pathname: new URL(next.url, location.href).pathname, sources };
+    return { pathname: season.pathname, sources };
+  }
+
+  // La page devient celle de la saison suivante, sans se recharger : la vidéo en cours et le plein écran restent.
+  // Le site redessine lui-même sa grille, ses lecteurs et ses liens à partir de ces listes ; seules ses fonctions qui ont
+  // retenu l'ancienne adresse sont remplacées.
+  function becomeSeason(season, epIdx, playerIdx) {
+    const { epSelect, playerSelect } = getSelects();
+    const old = document.getElementById('avOeuvre');
+    const wasNamed = old?.textContent || '';
+    season.lists.forEach((l, k) => { window[`eps${k + 1}`] = l; });
+    for (let k = season.lists.length + 1; window[`eps${k}`]; k++) window[`eps${k}`] = undefined;
+    window.epsJeton = season.token;
+    window.ctSaisonSuivante = season.next;
+
+    history.replaceState(null, '', season.pathname);
+    if (old) old.textContent = season.name;
+    if (wasNamed) document.title = document.title.replace(wasNamed, season.name);
+    const menu = document.querySelector('.ct-select-saison select');
+    if (menu) menu.value = season.pathname;
+    const link = document.getElementById('ctSaisonSuivante');
+    if (link) link.hidden = true;
+
+    const option = (text) => Object.assign(document.createElement('option'), { text });
+    epSelect.replaceChildren(...Array.from({ length: season.total }, (_, i) => option(`Episode ${i + 1}`)));
+    playerSelect.replaceChildren(...season.lists.map((_, k) => option(`Lecteur ${k + 1}`)));
+
+    const go = (i) => {
+      if (i < 0 || i >= epSelect.options.length) return;
+      epSelect.selectedIndex = i;
+      window.refreshVariables();
+    };
+    const boundaries = window.updateNavBoundaries;
+    Object.assign(window, {
+      addHistorique: () => remember(season),
+      updateUIAfterLoad: () => {},
+      setCorrectEpisode: async () => {},
+      nextEp: () => go(epSelect.selectedIndex + 1),
+      lastEp: () => go(epSelect.options.length - 1),
+      refreshVariables() {
+        remember(season);
+        window.setPlayerSrc(window[`eps${playerSelect.selectedIndex + 1}`]?.[epSelect.selectedIndex]);
+        window.updateNavBoundaries();
+      },
+      updateNavBoundaries(...args) {
+        boundaries.apply(this, args);
+        const last = epSelect.selectedIndex >= epSelect.options.length - 1;
+        document.querySelectorAll('#nextEpisode, #lastEpisode').forEach((b) => window.setBtnDisabled(b, last));
+      }
+    });
+    window.updateNavBoundaries.__asWrapped = true;
+    return syncUiAfterSwap(epIdx, playerIdx);
+  }
+
+  // Son historique sur le site : la même ligne que si la page de la saison était ouverte
+  function remember({ pathname, name }) {
+    const { epSelect } = getSelects();
+    const ep = epSelect.options[epSelect.selectedIndex]?.text;
+    if (!ep) return;
+    const [, , slug, , lang = 'vostfr'] = pathname.split('/');
+    const image = document.getElementById('imgOeuvre')?.src || '';
+    localStorage.setItem(`savedEpName${pathname}`, JSON.stringify(ep));
+    localStorage.setItem(`savedEpNb${pathname}`, String(epSelect.selectedIndex));
+    window.asHisto?.enregistrer?.({
+      nom: document.getElementById('titreOeuvre')?.innerHTML || '', url: pathname, type: name, ep, num: epSelect.selectedIndex,
+      img: /^https?:\/\//.test(image) && image.length <= 500 ? image : `https://raw.githubusercontent.com/Anime-Sama/IMG/img/contenu/${slug}.jpg`,
+      lang: lang.toUpperCase().replace(/^VF\d$/, 'VF')
+    });
   }
 
   function buildSnapshot() {
@@ -295,6 +387,15 @@
           const epIdx = payload?.episodeIndex;
           const prefHost = payload?.preferredHostName || null;
           const fallbackIdx = payload?.fallbackPlayerIndex ?? 0;
+          if (payload?.nextSeason) {
+            const season = await readNextSeason();
+            const found = season && (await resolveInSeason(season, epIdx, prefHost));
+            reply(reqId, {
+              ok: Boolean(found), ...found, episodeIndex: epIdx, episodeLabel: `Episode ${epIdx + 1}`,
+              season: season && { pathname: season.pathname, total: season.total, plain: season.plain }
+            });
+            break;
+          }
           const playerIdx = pickBestPlayerForEpisode(epIdx, prefHost, fallbackIdx);
           const raw = getRawLink(playerIdx, epIdx);
           const info = getHostInfoForLink(raw);
@@ -323,7 +424,9 @@
           break;
         }
         case 'SYNC_UI_AFTER_SWAP': {
-          const ok = syncUiAfterSwap(payload?.episodeIndex, payload?.playerIndex);
+          const ok = payload?.nextSeason
+            ? becomeSeason(await readNextSeason(), payload.episodeIndex, payload.playerIndex)
+            : syncUiAfterSwap(payload?.episodeIndex, payload?.playerIndex);
           reply(reqId, { ok, snapshot: buildSnapshot() });
           break;
         }
@@ -350,6 +453,16 @@
           } else {
             reply(reqId, { ok: false, reason: 'end_of_season' });
           }
+          break;
+        }
+        case 'GO_TO': {
+          const { epSelect } = getSelects();
+          const ok = Boolean(epSelect?.options[payload?.episodeIndex]) && typeof window.selectEpisode === 'function';
+          if (ok) {
+            epSelect.selectedIndex = payload.episodeIndex;
+            window.selectEpisode();
+          }
+          reply(reqId, { ok });
           break;
         }
         case 'APPLY_PREFERRED_PLAYER': {

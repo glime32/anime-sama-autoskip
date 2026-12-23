@@ -9,7 +9,9 @@
 //          plein           touche F, et dit si la page est en plein écran
 //          MAJ             recharge l'extension en pleine lecture
 //          journal         le journal de l'extension
+//          cpu             le temps de processeur pris jusque-là
 // EXT=dossier[,dossier…]   une autre version, ou d'autres extensions à côté
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ouvrirHelium, attendre } from '../banc/helium.mjs';
@@ -165,6 +167,14 @@ try {
       await attendre(6000);
       fs.writeFileSync(f, avant);
       dire('mise à jour |', await bandeau());
+    } else if (etape === 'cpu') {
+      // Secondes de processeur, par sorte de processus du navigateur d'essai
+      const total = {};
+      for (const l of execFileSync('ps', ['-eo', 'cputimes,args']).toString().split('\n').filter((x) => x.includes(h.profil))) {
+        const sorte = /extension-process/.test(l) ? 'extension' : l.match(/--type=(\S+)/)?.[1] || 'navigateur';
+        total[sorte] = (total[sorte] || 0) + parseInt(l, 10);
+      }
+      dire('processeur, en secondes :', JSON.stringify(total));
     } else if (etape === 'journal') {
       await attendre(1500);
       const lignes = (await js(await fondDe(), `journal.vider().then(() => journal.lire())`)) || [];
@@ -205,8 +215,8 @@ try {
       const t0 = Date.now();
       let r = null;
       while (Date.now() - t0 < Number(duree) * 1000) {
-        r = await js(await fondDe(), `chrome.storage.local.get(null).then((o) => { const k = Object.keys(o).find((x) => x.startsWith('as_found_v1:')); const f = k && o[k]; return f ? Object.fromEntries(Object.entries(f).map(([e, x]) => [e, { voisins: x.neighbours, early: x.early, themes: x.themes }])) : null; })`);
-        if (r?.[n] && !r[n].early && r[n].voisins.length >= 2) break;
+        r = await js(await fondDe(), `chrome.storage.local.get(null).then((o) => { const k = Object.keys(o).find((x) => x.startsWith('as_found_v1:')); const f = k && o[k]; return f ? Object.fromEntries(Object.entries(f).map(([e, x]) => [e, { voisins: x.neighbours, eyecatch: x.found.eyecatch }])) : null; })`);
+        if (r?.[n]?.voisins.length >= 2) break;
         await attendre(1000);
       }
       dire(`écoute après ${Math.round((Date.now() - t0) / 1000)} s :`, JSON.stringify(r));

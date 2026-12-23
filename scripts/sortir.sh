@@ -17,7 +17,12 @@ non() { echo "pas sorti : $1" >&2; exit 1; }
 [ -z "$(git -C "$main" status --porcelain)" ] || non "$main a des modifications"
 ! git -C "$ici" rev-parse -q --verify "refs/tags/v$v" > /dev/null || non "v$v existe déjà"
 grep -q "^## $v " "$ici/CHANGELOG.md" || non "CHANGELOG sans $v"
-(cd "$ici" && node --test tests/unit/*.test.mjs > /dev/null 2>&1) || non "des essais échouent"
+# Sur l'autre PC s'il répond : le portable est souvent sur des genoux
+if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/autoskip/fixe" ]; then
+  "$ici/tests/banc/fixe.sh" 'node --test tests/unit/*.test.mjs > /dev/null 2>&1 && echo tout-passe' 2> /dev/null | grep -q tout-passe || non "des essais échouent, ou le PC fixe ne répond pas"
+else
+  (cd "$ici" && node --test tests/unit/*.test.mjs > /dev/null 2>&1) || non "des essais échouent"
+fi
 
 # Rien de personnel (une chaîne interdite par ligne). Le nom du site est dans celui du dépôt : permis ici.
 liste="${XDG_CONFIG_HOME:-$HOME/.config}/publier/motifs"

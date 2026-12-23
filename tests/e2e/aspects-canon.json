@@ -1,0 +1,5 @@
+{
+  "a": "",
+  "b": ".as-kind { margin-left: 0; padding: 0.35rem 0.75rem; border: 1px solid rgba(71, 85, 105, 0.45); border-radius: 8px; background: rgba(15, 23, 42, 0.6); font-weight: 600; } .as-kind b { color: #fff; }",
+  "c": ".as-kind { flex-direction: row-reverse; margin-left: 0.8rem; font-size: 0.85rem; gap: 0.6rem; } .as-kind b { color: #94a3b8; font-weight: 600; } .as-kind { color: #fff; font-weight: 800; text-transform: uppercase; letter-spacing: 0.03em; } .as-kind b { text-transform: none; letter-spacing: 0; } .as-kind[data-kind=filler] { color: #fbbf24; } .as-kind { font-size: 1.05rem; } .as-kind b { font-size: 0.8rem; }"
+}

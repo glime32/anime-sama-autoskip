@@ -1,8 +1,9 @@
 // Analyse d'un épisode entier à partir de son empreinte (son + images), comparée à celles des épisodes voisins.
 // Un épisode : { episode, duration, words: Uint32Array, images: Uint8Array (16×9 gris, 2 par seconde) | null }.
 import './fingerprint.js';
+import { locateOfficial } from './audio-segments.js';
 
-const { FP_FPS, findCommon } = globalThis.asFingerprint;
+const { FP_FPS, findCommon, popcount } = globalThis.asFingerprint;
 
 export const IMG_FPS = 2;
 export const IMG_SIZE = 16 * 9;
@@ -22,7 +23,11 @@ const median = (list) => {
 const THEME = { min: 45, max: 200, ber: 0.27 };
 // Recherche rapide des longs passages : un décalage d'une trame monte l'erreur, d'où la marge de la première passe
 const LONG = { minSec: 20, windowSec: 10, stride: 8, maxBer: THEME.ber, slack: 0.07 };
-const EYECATCH = { min: 2.5, max: 21, zone: [0.2, 0.85] };
+const EYECATCH = { min: 3, max: 21, zone: [0.28, 0.75] };
+// Un carton copié d'un épisode à l'autre donne 0,99 et plus ; deux plans du même décor, rarement
+const SAME_CARD = 0.985;
+// Écart du son sur la meilleure seconde et demie : 0,07 à 0,24 sur 60 vrais cartons, 0,34 et plus sur les scènes réutilisées
+const SAME_JINGLE = 0.29;
 
 // --- images
 
@@ -34,7 +39,7 @@ function pictures(ep) {
   let p = normalized.get(ep.images);
   if (!p) {
     const n = Math.floor(ep.images.length / IMG_SIZE);
-    p = { n, flat: new Uint8Array(n), data: new Float32Array(n * IMG_SIZE) };
+    p = { n, flat: new Uint8Array(n), data: new Float32Array(n * IMG_SIZE), mean: new Float32Array(n), norm: new Float32Array(n) };
     for (let i = 0; i < n; i++) {
       const o = i * IMG_SIZE;
       let mean = 0;
@@ -47,6 +52,8 @@ function pictures(ep) {
         norm += v * v;
       }
       norm = Math.sqrt(norm);
+      p.mean[i] = mean;
+      p.norm[i] = norm;
       if (norm < 6 * 12) p.flat[i] = 1;
       else for (let k = 0; k < IMG_SIZE; k++) p.data[o + k] /= norm;
     }
@@ -108,30 +115,56 @@ function widen(ep, seg, other, shift, reach = 4) {
 
 // --- son
 
-const compared = new WeakMap();
-
-// Les longs passages communs partout, les courts seulement au milieu. Chaque paire n'est comparée qu'une fois.
-export function commonRuns(ep, other) {
-  const back = compared.get(other)?.get(ep);
-  if (back) return back.map((r) => ({ start: r.start - r.shift, end: r.end - r.shift, shift: -r.shift, ber: r.ber }));
-  if (!compared.has(ep)) compared.set(ep, new WeakMap());
-  const done = compared.get(ep);
-  if (!done.has(other)) done.set(other, compare(ep, other));
-  return done.get(other);
+// Chaque paire d'épisodes n'est comparée qu'une fois
+function once(cache, compare) {
+  return (ep, other) => {
+    const back = cache.get(other)?.get(ep);
+    if (back) return back.map((r) => ({ ...r, start: r.start - r.shift, end: r.end - r.shift, shift: -r.shift }));
+    if (!cache.has(ep)) cache.set(ep, new WeakMap());
+    const done = cache.get(ep);
+    if (!done.has(other)) done.set(other, compare(ep, other));
+    return done.get(other);
+  };
 }
 
-function compare(ep, other) {
-  const [lo, hi] = EYECATCH.zone;
-  const long = findCommon(ep.words, other.words, LONG);
-  const short = findCommon(ep.words, other.words, {
-    minSec: 2.5, maxBer: 0.33,
-    aFrom: frames(ep.duration * lo), aTo: frames(ep.duration * hi),
-    bFrom: frames(other.duration * lo), bTo: frames(other.duration * hi)
-  });
-  return [...long, ...short.filter((r) => r.len < 21 * FP_FPS)].map((run) => ({
-    start: seconds(run.a), end: seconds(run.a + run.len), shift: (run.a - run.b) / FP_FPS, ber: run.ber
-  }));
-}
+export const commonRuns = once(new WeakMap(), (ep, other) => findCommon(ep.words, other.words, LONG).map((run) => ({
+  start: seconds(run.a), end: seconds(run.a + run.len), shift: (run.a - run.b) / FP_FPS, ber: run.ber
+})));
+
+// Suites d'images copiées, au milieu des deux épisodes : le même carton, au même rythme. Les deux fichiers ne sont pas
+// toujours pris au même dixième de seconde, d'où un demi-battement de tolérance et des trous pendant les animations.
+export const sharedCards = once(new WeakMap(), (ep, other) => {
+  const p = pictures(ep);
+  const q = pictures(other);
+  if (!p || !q) return [];
+  const zone = (e, n) => EYECATCH.zone.map((z) => Math.min(n, Math.round(e.duration * z * IMG_FPS)));
+  const [a0, a1] = zone(ep, p.n);
+  const [b0, b1] = zone(other, q.n);
+  const byShift = new Map();
+  for (let i = a0; i < a1; i++) {
+    if (p.flat[i]) continue;
+    for (let j = b0; j < b1; j++) {
+      if (q.flat[j] || Math.abs(p.mean[i] - q.mean[j]) > 8 || Math.abs(p.norm[i] - q.norm[j]) > 0.12 * p.norm[i]) continue;
+      if (likeness(p, i, q, j) < SAME_CARD) continue;
+      if (!byShift.has(i - j)) byShift.set(i - j, new Set());
+      byShift.get(i - j).add(i);
+    }
+  }
+  const runs = [];
+  for (const [d, own] of byShift) {
+    const hits = [...new Set([...own, ...(byShift.get(d + 1) || [])])].sort((x, y) => x - y);
+    let from = 0;
+    for (let k = 1; k <= hits.length; k++) {
+      if (k < hits.length && hits[k] - hits[k - 1] <= 4 * IMG_FPS) continue;
+      const seen = k - from;
+      if (seen >= 4) runs.push({ start: hits[from] / IMG_FPS, end: (hits[k - 1] + 1) / IMG_FPS, shift: d / IMG_FPS, seen, exact: hits.slice(from, k).filter((i) => own.has(i)).length });
+      from = k;
+    }
+  }
+  const kept = [];
+  for (const r of runs.sort((x, y) => y.seen - x.seen || y.exact - x.exact)) if (!kept.some((k) => r.start < k.end && k.start < r.end)) kept.push(r);
+  return kept;
+});
 
 function clusters(votes, tol) {
   const groups = [];
@@ -143,19 +176,41 @@ function clusters(votes, tol) {
   return groups.sort((x, y) => y.length - x.length);
 }
 
-// Opening et ending : la musique officielle d'abord, sinon ce qui revient chez les voisins.
-function findTheme(kind, ep, neighbours, runs, themes) {
+// Les images disent les vrais bords de l'ending. Il commence parfois sous la dernière scène : on attend la première image
+// que les voisins montrent au même moment. Et la sienne reste parfois 2 s de plus que la musique (Dandadan).
+function byPicture(ep, start, end, same) {
+  if (same.length < 2) return { start, end };
+  const verdict = (t) => {
+    const votes = same.map((r) => sameImage(ep, t, r.other, t - r.shift));
+    const yes = votes.filter((v) => v === true).length;
+    const no = votes.filter((v) => v === false).length;
+    return yes > no ? true : no > yes ? false : null;
+  };
+  let last = end;
+  while (last < end + 5 && verdict(last)) last = Math.round(last * IMG_FPS + 1) / IMG_FPS;
+  let first = start;
+  if (verdict(start + 0.5) === false) {
+    for (let t = start + 1; t <= start + 20 && first === start; t += 0.5) if (verdict(t) && verdict(t + 0.5) && verdict(t + 1)) first = round2(t);
+  }
+  return { start: first, end: last };
+}
+
+// Sans musique officielle : ce qui revient chez les voisins.
+function findTheme(kind, ep, neighbours, runs, official) {
+  const sure = official.find((s) => s.kind === kind);
+  if (sure) {
+    const same = runs.flatMap(({ list }, i) => list.filter((r) => r.start < sure.end - 20 && r.end > sure.start + 20).map((r) => ({ ...r, other: neighbours[i] })));
+    // Le disque est parfois 2 ou 3 s plus court que le générique, ou précédé d'un silence : deux voisins le disent
+    const closer = (edge, far) => {
+      const said = same.map((r) => r[edge]).filter((t) => t - sure[edge] > 1.5 && t - sure[edge] <= far);
+      return said.length > 1 && Math.max(...said) - Math.min(...said) <= 1 ? round2(median(said)) : sure[edge];
+    };
+    const [start, end] = [closer('start', 6), closer('end', 5)];
+    return { ...(kind === 'ed' ? byPicture(ep, start, end, same) : { start, end }), votes: 1, ber: sure.ber, theme: true };
+  }
   const [lo, hi] = kind === 'op' ? [0, 0.6] : [0.55, 1];
   const inZone = (s) => s.start >= ep.duration * lo - 1 && s.start <= ep.duration * hi;
   const votes = [];
-
-  for (const theme of themes.filter((t) => t.kind === kind)) {
-    const run = findCommon(ep.words, theme.words, { ...LONG, aFrom: frames(ep.duration * lo), aTo: frames(ep.duration * hi + 100) })
-      .map((r) => ({ start: seconds(r.a), end: seconds(r.a + r.len), ber: r.ber }))
-      .sort((x, y) => (y.end - y.start) - (x.end - x.start))[0];
-    if (!run || run.ber > THEME.ber || !inZone(run) || run.end - run.start < Math.min(45, theme.duration * 0.5)) continue;
-    votes.push({ ...run, by: 'theme' });
-  }
   runs.forEach(({ episode, list }, i) => {
     for (const r of list) {
       const len = r.end - r.start;
@@ -175,54 +230,133 @@ function findTheme(kind, ep, neighbours, runs, themes) {
     end: round2(median(core.map((v) => v.end))),
     votes: new Set(core.map((v) => v.by)).size,
     ber: median(core.map((v) => v.ber)),
-    theme: core.some((v) => v.by === 'theme')
+    theme: false
   };
 }
 
-// Dès les premières minutes, sans attendre les voisins
-export function findOpeningByTheme(ep, themes) {
-  return findTheme('op', ep, [], [], themes);
+// Changement de plan franc entre cette demi-seconde et celle d'avant
+function cutAt(ep, i) {
+  const p = pictures(ep);
+  if (!p || i <= 0 || i >= p.n) return false;
+  if (p.flat[i] || p.flat[i - 1]) return p.flat[i] !== p.flat[i - 1] || Math.abs(p.mean[i] - p.mean[i - 1]) > 40;
+  return likeness(p, i, p, i - 1) < 0.6;
+}
+// Le changement de plan le plus proche, à une demi-seconde près
+const cutNear = (ep, sec, reach = 1) => {
+  const at = Math.round(sec * IMG_FPS);
+  for (let d = 0; d <= reach; d++) for (const i of [at - d, at + d]) if (cutAt(ep, i)) return i / IMG_FPS;
+  return null;
+};
+
+// Une image qui ne bouge pas du tout, d'une coupe à l'autre
+function still(ep, start, end) {
+  const p = pictures(ep);
+  const [a, b] = [start * IMG_FPS, end * IMG_FPS];
+  if (!cutAt(ep, a) || !cutAt(ep, b)) return false;
+  for (let i = a + 1; i < b; i++) if (p.flat[i] || likeness(p, i, p, i - 1) < 0.995) return false;
+  return true;
 }
 
-// Eyecatch : passage court, au milieu, aux mêmes bords chez plusieurs voisins, son ET images.
-// Une musique de fond réutilisée ne revient ni partout, ni avec les mêmes images.
-function findEyecatch(ep, neighbours, runs, taken) {
-  const votes = [];
-  runs.forEach(({ episode, list }, i) => {
-    for (const r of list) {
-      if (r.end - r.start < EYECATCH.min || r.end - r.start > EYECATCH.max) continue;
-      if (r.start < ep.duration * EYECATCH.zone[0] || r.end > ep.duration * EYECATCH.zone[1]) continue;
-      if (taken.some((t) => r.start < t.end + 2 && t.start - 2 < r.end)) continue;
-      if (ep.images && neighbours[i].images) {
-        let same = 0;
-        let seen = 0;
-        for (let t = r.start; t < r.end; t += 0.5) {
-          const s = sameImage(ep, t, neighbours[i], t - r.shift);
-          if (s !== null) { seen++; same += s ? 1 : 0; }
-        }
-        if (seen && same / seen < 0.7) continue;
-      }
-      votes.push({ ...widen(ep, r, neighbours[i], r.shift, 9), by: `e${episode}` });
+// Le même petit air au même endroit ? Les images calent à une demi-seconde près, le son finit le calage.
+// Renvoie jusqu'où l'air est commun, de chaque côté.
+function sameJingle(ep, other, { start, end, shift }) {
+  const width = Math.round(1.5 * FP_FPS);
+  const from = Math.max(0, frames(start - 1));
+  const to = Math.min(ep.words.length, frames(end + 1));
+  const bits = (i, d) => (ep.words[i] && other.words[i - d] ? popcount(ep.words[i] ^ other.words[i - d]) : 16);
+  let best = null;
+  for (let d = Math.round((shift - 0.6) * FP_FPS); d <= Math.round((shift + 0.6) * FP_FPS); d++) {
+    let sum = 0;
+    for (let i = from; i < to; i++) {
+      sum += bits(i, d) - (i - from >= width ? bits(i - width, d) : 0);
+      if (i - from >= width - 1 && sum <= SAME_JINGLE * 32 * width && (!best || sum < best.sum)) best = { sum, d, at: i - width + 1 };
     }
-  });
+  }
+  if (!best) return null;
+  // Au-delà, demi-seconde par demi-seconde : l'air a parfois deux moitiés, séparées par une seconde de silence
+  const half = Math.round(FP_FPS / 2);
+  const reach = (step) => {
+    let at = step < 0 ? best.at : best.at + width;
+    let edge = at;
+    for (let miss = 0; miss < 4; at += step * half) {
+      let sum = 0;
+      for (let k = 1; k <= half; k++) sum += bits(at + step * k, best.d);
+      if (sum > 0.3 * 32 * half) miss++;
+      else { miss = 0; edge = at + step * half; }
+    }
+    return seconds(edge);
+  };
+  return { from: reach(-1), to: reach(1) };
+}
+
+// Eyecatch : un carton court, au milieu, que deux voisins au moins montrent avec le même air. Une scène rappelée a les
+// mêmes images, mais pas le même son, ou pas chez deux voisins.
+function findEyecatch(ep, neighbours, taken, known) {
+  const votes = neighbours.flatMap((other) => sharedCards(ep, other)
+    .filter((r) => r.end - r.start <= EYECATCH.max && !taken.some((t) => r.start < t.end + 2 && t.start - 2 < r.end))
+    .map((r) => ({ ...r, other, jingle: sameJingle(ep, other, r) }))
+    .filter((r) => r.jingle));
   const groups = [];
-  for (const v of votes.sort((x, y) => (y.end - y.start) - (x.end - x.start))) {
-    const g = groups.find((x) => v.start >= x.start - 0.9 && v.end <= x.end + 0.9);
+  for (const v of votes.sort((x, y) => y.seen - x.seen)) {
+    const g = groups.find((x) => (v.start >= x.start - 1 && v.end <= x.end + 1) || (v.start < x.end && x.start < v.end && (near(v.start, x.start, 1) || near(v.end, x.end, 1))));
     if (g) g.votes.push(v);
     else groups.push({ start: v.start, end: v.end, votes: [v] });
   }
-  return groups
-    .filter((g) => g.end - g.start <= EYECATCH.max)
-    .map((g) => {
-      const full = g.votes.filter((v) => v.end - v.start >= (g.end - g.start) * 0.8);
-      return {
-        start: round2(median(full.map((v) => v.start))),
-        end: round2(median(full.map((v) => v.end))),
-        votes: new Set(g.votes.map((v) => v.by)).size,
-        ber: median(g.votes.map((v) => v.ber))
-      };
-    })
-    .sort((x, y) => y.votes - x.votes || x.ber - y.ber)[0] || null;
+  const found = groups.map(({ votes: list }) => {
+    // Chaque voisin mène plus ou moins loin (une animation y est décalée), par les images ou par l'air ; on suit celui
+    // qui mène à un changement de plan
+    const wide = list.map((v) => widen(ep, v, v.other, v.shift, 9));
+    const cuts = (key, side) => [...wide.map((w) => w[key]), ...list.map((v) => v.jingle[side])].map((t) => cutNear(ep, t)).filter((t) => t !== null);
+    return {
+      start: Math.min(...list.map((v) => v.start), ...cuts('start', 'from')),
+      end: Math.max(...list.map((v) => v.end), ...cuts('end', 'to')),
+      list,
+      voters: new Set(list.map((v) => v.other.episode)),
+      seen: list.reduce((n, v) => n + v.seen, 0)
+    };
+  }).filter((g) => g.end - g.start <= EYECATCH.max).sort((x, y) => y.voters.size - x.voters.size || y.seen - x.seen);
+  const best = found[0];
+  if (!best) return null;
+  // Deux moitiés rangées dans un autre ordre chez les voisins : chacune est reconnue à part, elles se touchent
+  for (const g of found.slice(1)) {
+    const start = Math.min(best.start, g.start);
+    const end = Math.max(best.end, g.end);
+    if (g.start > best.end + 2 || best.start > g.end + 2 || end - start > EYECATCH.max || ![...g.voters].some((n) => best.voters.has(n))) continue;
+    Object.assign(best, { start, end });
+  }
+  // Une moitié propre à l'épisode (son titre sur le carton). Elle n'est prise que si c'est une seule image fixe, entre
+  // deux coupes, de la longueur exacte que les voisins annoncent : à une demi-seconde près, 4 à 7 s d'histoire y passaient.
+  for (const { other, shift } of best.list) {
+    const card = known[other.episode]?.eyecatch;
+    if (!card || card.votes < 2) continue;
+    const [from, to] = [Math.round((card.start + shift) * IMG_FPS) / IMG_FPS, Math.round((card.end + shift) * IMG_FPS) / IMG_FPS];
+    if (to === best.end && from < best.start && still(ep, from, best.start)) best.start = from;
+    else if (from === best.start && to > best.end && still(ep, best.end, to)) best.end = to;
+  }
+  if (best.end - best.start < EYECATCH.min) return null;
+  // Certains animes redessinent leur carton à chaque épisode sans changer d'air (Haikyuu) : un voisin l'a montré, un
+  // autre qui joue le même air au milieu de l'épisode suffit alors
+  if (best.voters.size === 1) {
+    for (const other of neighbours) {
+      if (best.voters.has(other.episode)) continue;
+      const [run] = findCommon(ep.words, other.words, {
+        minSec: 3, maxBer: 0.2, aFrom: frames(best.start - 0.5), aTo: frames(best.end + 0.5),
+        bFrom: frames(other.duration * EYECATCH.zone[0]), bTo: frames(other.duration * EYECATCH.zone[1])
+      });
+      if (run) best.voters.add(other.episode);
+    }
+  }
+  return { start: round2(best.start), end: round2(best.end), votes: best.voters.size, seen: best.seen };
+}
+
+// Le bord d'un carton à l'image près. jumps : { t, gap }, l'écart moyen de luminance entre deux images qui se suivent, près
+// du bord. La scène d'à côté peut avoir ses propres coupes : la plus proche du carton est la bonne.
+export const NEAR_CUT = 0.75;
+export function sharpEdge(jumps, side) {
+  const top = Math.max(0, ...jumps.map((j) => j.gap));
+  const cuts = jumps.filter((j) => j.gap >= Math.max(12, top * 0.5));
+  const cut = side === 'start' ? cuts.pop() : cuts[0];
+  return cut ? Math.round(cut.t * 1000) / 1000 : null;
 }
 
 // --- déjà vu
@@ -268,9 +402,11 @@ export function seenSpan(ep, refs, from, limit, { anchored = false, minSeen = 8 
 
 export function analyzeEpisode(ep, neighbours, { themes = [], known = {} } = {}) {
   const runs = neighbours.map((n) => ({ episode: n.episode, list: commonRuns(ep, n) }));
-  const op = findTheme('op', ep, neighbours, runs, themes);
-  const ed = findTheme('ed', ep, neighbours, runs, themes);
-  const eyecatch = findEyecatch(ep, neighbours, runs, [op, ed].filter(Boolean));
+  // La musique officielle, avec les mêmes règles que l'oreille du lecteur, mais une recherche rapide : l'épisode est entier
+  const official = locateOfficial(ep.words, 0, ep.duration, themes, ep.duration, LONG);
+  const op = findTheme('op', ep, neighbours, runs, official);
+  const ed = findTheme('ed', ep, neighbours, runs, official);
+  const eyecatch = findEyecatch(ep, neighbours, [op, ed].filter(Boolean), known);
 
   const previous = neighbours.find((n) => n.episode === ep.episode - 1);
   const next = neighbours.find((n) => n.episode === ep.episode + 1);
@@ -323,21 +459,29 @@ function findPreview(ep, neighbours, next, ed, known) {
     // Le début de l'épisode suivant rejoue souvent la scène d'après-générique : il ne prouve pas un aperçu
     const k = known[next.episode] || {};
     const story = Math.round(((k.op && k.op.end < 360 ? k.op.end : 180) + 30) * IMG_FPS);
+    // Ni son propre ending, dont les dernières images reviennent à l'identique dans celui-ci
+    const last = k.ed ? Math.round((k.ed.start - 2) * IMG_FPS) : Math.round(next.duration * 0.88 * IMG_FPS);
     const seen = [];
     let total = 0;
     for (let i = first; i < p.n; i++) {
       if (p.flat[i]) continue;
       total++;
-      for (let j = story; j < q.n; j++) {
+      for (let j = story; j < Math.min(last, q.n); j++) {
         if (!q.flat[j] && likeness(p, i, q, j) >= SAME_IMAGE) { seen.push(i / IMG_FPS); break; }
       }
     }
-    if (seen.length >= 6) {
-      const at = seen.find((t) => seen.filter((x) => x >= t && x < t + 12).length >= 4);
-      if (at !== undefined && seen.filter((t) => t >= at).length >= (ep.duration - at) * IMG_FPS * 0.2) {
-        const start = at - from < 8 ? from : cardAt !== null && cardAt <= at ? cardAt : at;
-        return { start: round2(start), end: round2(ep.duration), votes: 2, by: 'suivant' };
-      }
+    // On remonte depuis la fin : un aperçu est un montage, ses images reconnues se suivent de près. Une scène que
+    // l'épisode suivant rejoue en a quelques-unes aussi, mais isolées, bien avant lui.
+    let at = ep.duration;
+    let linked = 0;
+    for (const t of seen.reverse()) {
+      if (at - t > (linked ? 8 : 12)) break;
+      at = t;
+      linked++;
+    }
+    if (linked >= 6 && linked >= (ep.duration - at) * IMG_FPS * 0.2) {
+      const start = at - from < 8 ? from : cardAt !== null && cardAt <= at ? cardAt : at;
+      return { start: round2(start), end: round2(ep.duration), votes: 2, by: 'suivant' };
     }
   }
   if (cardAt !== null) return { start: round2(cardAt), end: round2(ep.duration), votes: card.length, by: 'carton' };

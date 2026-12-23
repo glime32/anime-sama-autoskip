@@ -1,5 +1,20 @@
 # Journal
 
+## 2.6.0 · Eyecatchs · 23/12/2026
+
+### Nouveau
+- Les eyecatchs sont trouvés sans aucune base : l'extension écoute et regarde à l'avance l'épisode et trois voisins (en 360p, environ 100 Mo chacun, une seule fois), et cherche le carton court que deux d'entre eux au moins montrent avec le même air. Jamais en partage de connexion : le système le dit (`tools/reseau/installer.sh`).
+- Leurs bords sont mesurés à l'image près. Le saut part juste avant le carton et arrive juste après : aucune image du logo ne s'affiche.
+- La saison 3 de My Hero Academia est livrée déjà mesurée (`src/data`) : pour elle, rien n'est téléchargé, écouté ni comparé sur le PC. `tests/banc/mesurer.mjs` prépare une saison de la même façon.
+- L'écoute d'avance est étalée, au plus un huitième d'un cœur, et reste éteinte par défaut : elle s'allume dans la fenêtre de l'extension.
+- La saison suivante est préchargée et s'enchaîne sur place, comme un épisode : la page devient celle de la nouvelle saison sans se recharger, et le plein écran reste. Un film ou des épisodes aux noms spéciaux ouvrent encore leur vraie page, et la lecture y démarre seule.
+- À côté de « VF » : canon, anime canon, mixte ou filler, et si l'épisode peut être sauté, d'après [animefillerlist.com](https://www.animefillerlist.com). Une page par anime, gardée un mois. Anime absent de la liste ou numéros incertains : rien n'est écrit.
+
+### Corrigé
+- Un eyecatch connu d'une base seulement était quitté 1,5 s trop tôt : le logo restait à l'écran (3x02).
+- Arrivée automatique sur un épisode par un vrai changement de page : personne ne lançait la lecture (2x25 → 3x01).
+- Écoute d'avance : une fiche AniSkip seule n'est plus crue quand la musique officielle la contredit (Jujutsu Kaisen E1, 86 s d'histoire), l'ending commence à sa première vraie image, et l'aperçu n'est plus confondu avec l'ending de l'épisode suivant.
+
 ## 2.5.2 · Deux avis · 23/12/2026
 
 ### Corrigé

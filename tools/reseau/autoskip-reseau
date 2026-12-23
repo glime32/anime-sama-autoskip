@@ -1,0 +1,6 @@
+#!/bin/sh
+# Hôte natif : la connexion est-elle comptée (partage d'un téléphone) ? Réponse de NetworkManager :
+# 1 oui, 3 sans doute, 2 non, 4 sans doute pas, 0 on ne sait pas.
+head -c 4 > /dev/null
+m=$(busctl --json=short get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager Metered 2> /dev/null | tr -dc 0-9 | tail -c 1)
+printf '\014\000\000\000{"compte":%s}' "${m:-0}"

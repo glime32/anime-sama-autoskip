@@ -9,7 +9,9 @@ const [racine, filtre = ''] = process.argv.slice(2);
 for (const f of fs.readdirSync(racine, { recursive: true }).filter((x) => /\/\d+\.bases\.json$/.test(x) && x.includes(filtre))) {
   const dossier = `${racine}/${f.replace(/\/[^/]+$/, '')}`;
   const eps = fs.readdirSync(dossier).filter((x) => /^\d+\.json$/.test(x)).map((x) => parseInt(x, 10));
-  if (!eps.length || fs.existsSync(`${dossier}/themes.json`)) continue;
+  const la = `${dossier}/themes.json`;
+  // Un fichier d'avant la marge de silence (pad) est refait
+  if (!eps.length || (fs.existsSync(la) && JSON.parse(fs.readFileSync(la, 'utf8')).every((t) => t.pad !== undefined))) continue;
   const malId = JSON.parse(fs.readFileSync(`${racine}/${f}`, 'utf8')).descripteur?.malId;
   const liste = malId ? await fetchThemeList(malId, { 'User-Agent': 'autoskip-banc/1.0' }) : [];
   if (!liste) { console.log(dossier, 'pas de réponse'); continue; }

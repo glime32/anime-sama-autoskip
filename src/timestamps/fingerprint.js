@@ -184,5 +184,5 @@
     return { a: first, b: first - shift, len: last - first, ber: bits / (32 * Math.max(1, last - first)) };
   }
 
-  globalThis.asFingerprint = { FP_RATE, FP_SIZE, FP_HOP, FP_FPS, fingerprint, findCommon };
+  globalThis.asFingerprint = { FP_RATE, FP_SIZE, FP_HOP, FP_FPS, fingerprint, findCommon, popcount };
 })();

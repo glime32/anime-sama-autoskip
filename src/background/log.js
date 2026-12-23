@@ -14,7 +14,7 @@ let last = '';
 export function noteDecision(descriptor, ts) {
   const m = ts.meta || {};
   const line = {
-    ...about(descriptor), mesuree: Boolean(m.analysed), rapide: Boolean(m.early), voisins: m.neighbours || [], sources: m.sourcesPresent || [],
+    ...about(descriptor), mesuree: Boolean(m.analysed), voisins: m.neighbours || [], sources: m.sourcesPresent || [],
     base_confirmee: m.baseValid ?? null, decalage_base: m.baseShift ?? 0, calage: m.shift || 0, duree: ts.duration
   };
   const choices = ts.journal || [
@@ -31,7 +31,8 @@ export function noteDecision(descriptor, ts) {
 export function noteListening(d) {
   const line = { serie: series.get(d.season) ?? null, saison: Number(String(d.season || '').match(/:s(\d+)/)?.[1]) || null, ep: d.episode };
   if (d.type === 'heard') journal.noter('episode_ecoute', { ...line, lecteur: d.source, secondes: d.seconds, mo: d.megabytes, images: Boolean(d.images) });
-  else if (d.type === 'found') journal.noter('episode_analyse', { ...line, voisins: d.neighbours, musiques: d.themes, rapide: Boolean(d.early), ms: d.ms ?? null });
+  else if (d.type === 'found') journal.noter('episode_analyse', { ...line, voisins: d.neighbours, musiques: d.themes, eyecatch: d.found?.eyecatch || null });
+  else if (d.type === 'edges') journal.noter('bords_eyecatch', { ...line, avant: d.before, apres: d.after });
   else if (d.type === 'themes') journal[d.slugs.length ? 'noter' : 'alerte']('musiques_officielles', { serie: d.malId, ep: d.episode, musiques: d.slugs, texte: d.error || undefined });
   else if (d.type === 'deaf') journal.alerte('aucun_lecteur_leger', line);
   else if (d.type === 'blind') journal.alerte('images_illisibles', { ...line, codec: d.codec, texte: d.error });

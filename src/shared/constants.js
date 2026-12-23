@@ -18,9 +18,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   preserveFullscreen: true,
   audioRecapDetection: true,
   audioThemeDetection: true,
-  // Écoute d'avance des épisodes voisins, en 360p (environ 100 Mo par épisode)
-  // Écoute d'avance : éteinte tant qu'elle n'est pas validée sur des épisodes jamais vus
-  listenAhead: false,
+  // Écoute d'avance des épisodes voisins, en 360p (environ 100 Mo par épisode) : 'auto', true ou false, voir network.js.
+  // Éteinte le 23/12 : son portable chauffait. À remettre sur 'auto' quand ce sera mesuré chez lui.
+  preListen: false,
+  // Canon, filler… à côté des langues
+  showEpisodeKind: true,
   showUndoToast: true,
   undoDurationSeconds: 5,
   // Catalog scope: true = MHA first-class + curated classics + auto-resolve other animes
@@ -48,6 +50,7 @@ export const MSG = Object.freeze({
   GET_PLAYER_PREFS: 'AS_GET_PLAYER_PREFS',
   SAVE_PLAYER_PREFS: 'AS_SAVE_PLAYER_PREFS',
   FETCH_TIMESTAMPS: 'AS_FETCH_TIMESTAMPS',
+  EPISODE_KIND: 'AS_EPISODE_KIND',
   PREFETCH_SEASON: 'AS_PREFETCH_SEASON',
   GET_SEASON_CACHE_STATS: 'AS_GET_SEASON_CACHE_STATS',
   NOTE_AUDIO: 'AS_NOTE_AUDIO',

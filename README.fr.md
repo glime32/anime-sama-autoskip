@@ -23,12 +23,14 @@ Extension Chrome (Manifest V3) pour Anime-Sama : elle passe les résumés, openi
 - **Sauts vérifiés** : un saut n'est annoncé qu'une fois la nouvelle position relue. S'il ne prend pas, il est retenté trois fois, puis un bouton reste affiché. Avancer ou reculer soi-même dans un passage le laisse jouer.
 - **Pas de saut sur un simple doute** : si une seule base donne un horaire et que rien ne le confirme, ou si le générique défile sur une vraie scène, un bouton « Passer » remplace le saut.
 - **Journal** : chaque décision et chaque saut (série par son numéro MyAnimeList, jamais de titre ni d'adresse), bouton « Journal » dans la fenêtre de l'extension.
-- **Écoute d'avance** (éteinte) : télécharge l'épisode suivant et ses voisins en 360p, compare le son et les images, et mesure les passages sans aucune base. Environ 100 Mo par épisode, pas encore validée.
+- **Écoute d'avance** : télécharge l'épisode et trois voisins en 360p (environ 100 Mo chacun, une seule fois), compare le son et les images, et trouve sans aucune base les eyecatchs, les résumés et les aperçus. Éteinte par défaut, elle s'allume dans la fenêtre de l'extension, et ne tourne jamais en partage de téléphone quand le système sait le dire (`tools/reseau/installer.sh`, Linux avec NetworkManager). Les saisons déjà mesurées (`src/data`) n'en ont pas besoin.
+- **Saison suivante** préchargée et enchaînée sur place, plein écran compris.
+- **Canon ou filler**, à côté des langues, d'après [animefillerlist.com](https://www.animefillerlist.com). Rien n'est écrit quand on ne sait pas.
 - **Reconnaissance audio locale** : chaque segment chargé par le lecteur donne une empreinte (environ 90 Ko par épisode, 5 épisodes gardés par saison).
   - Opening, eyecatch, ending et aperçu sont retrouvés d'un épisode à l'autre, même absents des bases ou mal placés.
   - Les musiques officielles de la saison ([AnimeThemes](https://animethemes.moe), environ 8 Mo une fois par saison) font reconnaître l'opening et l'ending dès le premier épisode, sans aucune base. Quand elles sont connues, c'est l'oreille qui décide, pas les bases.
   - Sans musique officielle ni base : opening dès le 2e épisode vu, eyecatch au 3e.
-  - Limites : les lecteurs MP4 (sans HLS) ne sont pas écoutés, et un résumé que seules les images trahissent n'est connu que des bases.
+  - Limites : les lecteurs MP4 (sans HLS) ne sont pas écoutés, et un eyecatch différent à chaque épisode n'est connu que des bases.
 - **Préchargement optimisé** :
   - Préchargement HLS post-opening (tampon borné à 2 segments, libéré immédiatement après saut).
   - Préchargement chaud de l'épisode suivant avant l'ending (muet, mis en pause dès tampon prêt -> 0 % décodage GPU/VA-API, bascule sans rechargement d'iframe).

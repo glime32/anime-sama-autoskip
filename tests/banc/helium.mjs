@@ -7,30 +7,61 @@ import path from 'node:path';
 export const attendre = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // options : arguments de plus pour Helium ; journalNavigateur : fichier où garder ce qu'il écrit
-export async function ouvrirHelium({ extension = null, limiteSec = 110, surErreur = () => {}, options = [], journalNavigateur = null } = {}) {
+// lectureLibre : false laisse la vraie règle de lecture automatique du navigateur
+export async function ouvrirHelium({ extension = null, limiteSec = 110, surErreur = () => {}, options = [], journalNavigateur = null, lectureLibre = true } = {}) {
   const profil = fs.mkdtempSync(path.join(os.tmpdir(), 'autoskip-essai-'));
   const port = 19000 + (process.pid % 900);
   // Dans un profil tout neuf, uBlock retient toutes les requêtes une vingtaine de secondes, environ une minute après
   // le lancement, le temps de compiler ses listes. MODELE : un profil où c'est déjà fait (voir preparer-profil.mjs).
-  if (process.env.MODELE && fs.existsSync(process.env.MODELE)) fs.cpSync(process.env.MODELE, profil, { recursive: true });
+  // Le verrou (Singleton…) n'est jamais copié : Helium croirait le profil déjà ouvert ailleurs, et le demanderait.
+  const copier = (de, vers) => fs.cpSync(de, vers, { recursive: true, verbatimSymlinks: true, filter: (f) => !/\/(Singleton\w+|Cache|Code Cache|run|muets)$/.test(f) });
+  if (process.env.MODELE && fs.existsSync(process.env.MODELE)) copier(process.env.MODELE, profil);
   else {
     fs.mkdirSync(`${profil}/Default`);
     fs.writeFileSync(`${profil}/Default/Preferences`, JSON.stringify({ extensions: { ui: { developer_mode: true } } }));
   }
 
-  // timeout : même si ce script est tué, le navigateur d'essai s'arrête tout seul
-  spawn('timeout', [
-    '-k', '3', String(limiteSec + 15), 'nice', '-n', '19', '/usr/bin/helium-browser',
+  // Un profil à part a ses propres hôtes natifs : celui qui reconnaît un partage de connexion
+  const hote = path.join(os.homedir(), '.config/net.imput.helium/NativeMessagingHosts/com.glime.autoskip.json');
+  if (fs.existsSync(hote)) {
+    fs.mkdirSync(`${profil}/NativeMessagingHosts`, { recursive: true });
+    fs.copyFileSync(hote, `${profil}/NativeMessagingHosts/com.glime.autoskip.json`);
+  }
+
+  // Jamais rien sur son écran (23/12, une boîte « profil déjà utilisé » par-dessus son épisode). « --headless » ne suffit
+  // pas : Helium lance kdialog ou zenity à part, qui trouvent l'écran par l'environnement, ou seuls dans XDG_RUNTIME_DIR.
+  // L'essai n'a donc ni écran, ni bus de session, ni ces programmes : à leur place, un script qui note la demande.
+  const muets = `${profil}/muets`;
+  const boites = `${profil}/boites.txt`;
+  fs.mkdirSync(muets);
+  fs.mkdirSync(`${profil}/run`, { mode: 0o700 });
+  for (const nom of ['kdialog', 'zenity', 'yad', 'xmessage', 'notify-send', 'xdg-open', 'xdg-settings', 'xdg-mime']) {
+    fs.writeFileSync(`${muets}/${nom}`, `#!/bin/sh\nprintf '%s\\n' "${nom} $*" >> '${boites}'\nexit 1\n`, { mode: 0o755 });
+  }
+  const env = {
+    HOME: process.env.HOME, LANG: process.env.LANG || 'fr_FR.UTF-8', PATH: `${muets}:/usr/local/bin:/usr/bin:/bin`,
+    XDG_RUNTIME_DIR: `${profil}/run`, DBUS_SESSION_BUS_ADDRESS: 'disabled:', QT_QPA_PLATFORM: 'offscreen', GDK_BACKEND: 'none'
+  };
+
+  // timeout : même si ce script est tué, le navigateur d'essai s'arrête tout seul. Le programme lui-même, pas son
+  // lanceur, qui ajoute les options de l'écran.
+  const lance = spawn('timeout', [
+    '-k', '3', String(limiteSec + 15), 'nice', '-n', '19', '/opt/helium-browser-bin/helium',
     `--user-data-dir=${profil}`, `--remote-debugging-port=${port}`,
     ...(extension ? [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`] : []),
-    '--headless=new', '--mute-audio', '--no-first-run', '--autoplay-policy=no-user-gesture-required',
+    '--headless=new', '--ozone-platform=headless', '--password-store=basic', '--mute-audio', '--no-first-run', ...(lectureLibre ? ['--autoplay-policy=no-user-gesture-required'] : []),
     '--window-size=1280,800',
     '--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
     ...options, 'about:blank'
-  ], { stdio: journalNavigateur ? ['ignore', 'ignore', fs.openSync(journalNavigateur, 'w')] : 'ignore', detached: true });
+  ], { env, stdio: journalNavigateur ? ['ignore', 'ignore', fs.openSync(journalNavigateur, 'w')] : 'ignore', detached: true });
 
+  // Tout ce qu'il a lancé : son groupe, puis ce qui porte encore le nom de ce profil (nom unique, tiré au hasard)
   const fermer = () => {
-    try { execFileSync('pkill', ['-9', '-f', `user-data-dir=${profil}`]); } catch {}
+    try { process.kill(-lance.pid, 'SIGKILL'); } catch {}
+    try { execFileSync('pkill', ['-9', '-f', path.basename(profil)]); } catch {}
+    if (fs.existsSync(boites)) console.log('BOÎTES demandées (jamais affichées) :', fs.readFileSync(boites, 'utf8').trim().slice(0, 300));
+    // GARDER : les épisodes écoutés resservent d'un essai à l'autre, sans les retélécharger
+    if (process.env.GARDER) copier(profil, process.env.GARDER);
     fs.rmSync(profil, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
   };
   const garde = setTimeout(() => { console.log('temps écoulé'); fermer(); process.exit(1); }, limiteSec * 1000);

@@ -19,8 +19,12 @@ export function installerFauxChrome(disque = {}) {
       onInstalled: evenement(), onStartup: evenement(),
       getURL: (x) => `data:application/json,{"version":"0"}#${x}`,
       getManifest: () => ({ version: '0', content_scripts: [] }),
+      getContexts: async () => [],
+      sendMessage: async () => null,
+      sendNativeMessage: async () => { throw new Error('pas d’hôte'); },
       reload() {}
     },
+    offscreen: { createDocument: async () => {} },
     alarms: { get: async () => ({}), create() {}, onAlarm: evenement() },
     tabs: { onRemoved: evenement(), query: async () => [], sendMessage: async () => null },
     scripting: {}

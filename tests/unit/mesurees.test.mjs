@@ -1,0 +1,51 @@
+// Saisons mesurées et livrées avec l'extension : le bon épisode, la bonne langue, et des horaires qui tiennent debout.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { decide } from '../../src/timestamps/decision.js';
+import '../../src/content/passages.js';
+
+const dossier = new URL('../../src/data/', import.meta.url);
+const lire = (f) => JSON.parse(fs.readFileSync(new URL(f, dossier), 'utf8'));
+globalThis.chrome = { runtime: { getURL: (x) => x } };
+globalThis.fetch = async (u) => {
+  const f = u.split('/').pop();
+  if (!fs.existsSync(new URL(f, dossier))) throw new TypeError('Failed to fetch');
+  return { ok: true, json: async () => lire(f) };
+};
+const { measuredFor } = await import('../../src/background/measured.js');
+const REGLAGES = { skipOpening: 'auto', skipEnding: 'auto', skipRecap: 'auto', skipIntermission: 'auto', protectPostCredits: true };
+
+test('23/12 13 h 49 « jtrouve c pas assez rapide ni tot » : 3x05, le saut part avant la première image du logo', async () => {
+  const m = await measuredFor(36456, 5, 'vostfr');
+  // Capture à 11:06 : le logo est déjà là ; la fiche disait 11:07
+  assert.ok(m.found.eyecatch.sharp && Math.abs(m.found.eyecatch.start - 665.1) < 0.2, JSON.stringify(m.found.eyecatch));
+  const ts = decide({ found: m.found, base: { intermissions: [{ start: 667, end: 675 }], meta: {} }, duration: m.duration });
+  const p = globalThis.asPassages.buildPassages(ts, REGLAGES).find((x) => x.kind === 'intermission');
+  assert.ok(p.start - p.lead < m.found.eyecatch.start && p.start - p.lead > m.found.eyecatch.start - 0.2);
+  assert.ok(p.stop > m.found.eyecatch.end && p.stop < m.found.eyecatch.end + 0.1);
+});
+
+test('épisode ou anime pas mesuré, autre langue d une autre durée : rien', async () => {
+  assert.equal(await measuredFor(36456, 99, 'vostfr'), null);
+  assert.equal(await measuredFor(1, 1, 'vostfr'), null);
+  assert.equal(await measuredFor(36456, 5, 'vf'), null);
+  assert.equal(await measuredFor(36456, 5, 'vf', 1441), null);
+  const { duration } = await measuredFor(36456, 5, 'vostfr');
+  assert.ok(await measuredFor(36456, 5, 'vf', duration));
+});
+
+test('toutes les saisons livrées : passages dans l ordre, dans l épisode, de longueurs plausibles', () => {
+  for (const f of fs.readdirSync(dossier)) {
+    for (const [n, { duration, found }] of Object.entries(lire(f).episodes)) {
+      const ici = `${f} épisode ${n}`;
+      for (const [nom, min, max] of [['op', 40, 200], ['ed', 40, 200], ['eyecatch', 3, 21.5]]) {
+        const s = found[nom];
+        if (!s) continue;
+        assert.ok(s.start >= 0 && s.end <= duration + 0.5 && s.end - s.start >= min && s.end - s.start <= max, `${ici} ${nom} ${s.start}→${s.end}`);
+      }
+      if (found.op && found.eyecatch) assert.ok(found.op.end < found.eyecatch.start, ici);
+      if (found.ed && found.eyecatch) assert.ok(found.eyecatch.end < found.ed.start, ici);
+    }
+  }
+});

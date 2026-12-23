@@ -108,6 +108,21 @@
   background: rgba(59, 130, 246, 0.34);
 }
 
+/* Canon ou filler, à la suite des langues */
+.as-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-left: 0.6rem;
+  color: #94a3b8;
+  font-size: 0.8rem;
+}
+
+.as-kind b {
+  color: #e2e8f0;
+  font-weight: 700;
+}
+
 /* Discreet status chip next to Anime-Sama's player metadata */
 .as-status-chip {
   display: inline-flex;
