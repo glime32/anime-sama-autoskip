@@ -70,6 +70,16 @@ test('épisodes jugés à l œil : zéro seconde neuve sautée, et presque rien 
   }
 });
 
+test('morceaux prouvés : l original n est jamais lui-même un morceau déjà sauté', () => {
+  for (const f of fs.readdirSync(dossier)) {
+    const episodes = lire(f).episodes;
+    for (const [n, m] of Object.entries(episodes)) for (const r of Object.values(m.found.repeats || {}).flat()) {
+      const avant = Object.values(episodes[r.from.ep]?.found.repeats || {}).flat();
+      if (r.proof) assert.ok(r.from.ep === Number(n) || !avant.some((x) => r.from.at >= x.start && r.from.at < x.end - 1.5), `${f} ${n} à ${r.start} s, original ${r.from.ep} à ${r.from.at} s`);
+    }
+  }
+});
+
 test('6x25, 8x09 et 8x10 : ending sur une scène, proposé et jamais sauté d office', () => {
   for (const [f, n] of [['49918.json', 25], ['60098.json', 9], ['60098.json', 10]]) {
     const m = lire(f).episodes[n];

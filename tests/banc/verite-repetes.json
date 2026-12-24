@@ -1,5 +1,9 @@
 {
   "_": "Jugé à l'œil sur les planches de paires.mjs, à la demi-seconde. repete : images déjà vues et phrases déjà dites. libre : ni l'un ni l'autre (mêmes images, même sens, phrases réécrites), ne compte pas. Le reste est neuf.",
+  "36456": {
+    "23": { "repete": [[0, 42.5]] },
+    "25": { "repete": [[0, 35.1]] }
+  },
   "38408": {
     "2": { "repete": [], "libre": [[5, 22]] },
     "3": { "repete": [[54, 65.5], [68, 84.5]] },
@@ -11,5 +15,13 @@
     "16": { "repete": [[7, 46]] },
     "19": { "repete": [[0, 43.2]] },
     "22": { "repete": [[0, 69.5]], "essai": "jamais vu pendant le réglage" }
+  },
+  "41587": {
+    "4": { "repete": [[8.5, 39]] },
+    "6": { "repete": [[195, 242.5]], "libre": [[0, 98]] },
+    "8": { "repete": [[29.5, 67.5]] },
+    "15": { "repete": [[234, 260.5]] },
+    "16": { "repete": [[0, 25]], "libre": [[25, 30]] },
+    "18": { "repete": [[0, 36], [43, 105]] }
   }
 }

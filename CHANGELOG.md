@@ -1,5 +1,17 @@
 # Journal
 
+## 2.7.0 · Barre, « Raté » et saison 5 · 24/12/2026
+
+### Nouveau
+- Les passages en couleur sur la barre de lecture : opening corail, ending vert, résumé jaune, logo du milieu blanc. Plus pâle : seulement proposé, pas sauté d'office. La pastille sous le lecteur prend les mêmes couleurs. Lecteurs JW Player, Video.js et Plyr ; une autre barre reste comme elle est. Se coupe dans la fenêtre de l'extension.
+- Bouton « Raté », à côté du bouton plein écran, quand la souris bouge : un clic note au journal l'instant, le dernier saut et tous les passages connus. La lecture et le clavier ne bougent pas.
+
+- My Hero Academia, saison 5 : résumés sautés d'office dans 17 épisodes, avant l'opening et aussi après (5x06, 5x11, 5x13, 5x15). Six épisodes jugés à l'œil : 266 s à sauter à la main avant, 18 s maintenant, 0 s neuve sautée.
+
+### Changé
+- « Revenir » après un saut le note faux, comme un retour en arrière.
+- La règle des répétitions ne lit plus que les deux lignes de sous-titres : un décor clair faisait passer une phrase pour une autre. Le titre de l'épisode n'est plus jamais pris avec un résumé. Quand l'original est lui-même une répétition, c'est la toute première fois qui compte.
+
 ## 2.6.9 · Saison 4 entière · 24/12/2026
 
 - Résumés de 4x14 et 4x22 sautés aussi, celui de 4x07 presque en entier. Une phrase remontée sur d'autres images, ou reformulée d'un mot, compte comme déjà dite.

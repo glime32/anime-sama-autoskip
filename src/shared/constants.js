@@ -23,6 +23,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   preListen: false,
   // Canon, filler… à côté des langues
   showEpisodeKind: true,
+  // Passages en couleur sur la barre du lecteur
+  showBands: true,
   showUndoToast: true,
   undoDurationSeconds: 5,
   // Catalog scope: true = MHA first-class + curated classics + auto-resolve other animes

@@ -1,6 +1,7 @@
 // Tout ce qu'il faut pour juger une répétition, relevé une fois par épisode sans navigateur : 2 images par seconde (16×9 gris),
 // les pixels des sous-titres incrustés, l'empreinte du son, et de petites images pour vérifier à l'œil.
-//   node tests/banc/releve.mjs my-hero-academia/saison4 dossier/ 1-25      reprend où il en était ; attend si une vidéo joue
+//   node tests/banc/releve.mjs my-hero-academia/saison4 dossier/ 1-25 [autre saison, dossier, plage]…
+// Reprend où il en était ; attend si une vidéo joue.
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -78,16 +79,24 @@ async function relever(chemin, ep, dossier) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [chemin, dossier, plage] = process.argv.slice(2);
-  fs.mkdirSync(dossier, { recursive: true });
-  const [de, a = de] = plage.split('-').map(Number);
-  for (let ep = de; ep <= a; ep++) {
-    if (fs.existsSync(`${dossier}/${ep}.json`)) continue;
+  const args = process.argv.slice(2);
+  const aFaire = [];
+  while (args.length) {
+    const [chemin, dossier, plage] = args.splice(0, 3);
+    fs.mkdirSync(dossier, { recursive: true });
+    const [de, a = de] = plage.split('-').map(Number);
+    for (let ep = de; ep <= a; ep++) if (!fs.existsSync(`${dossier}/${ep}.json`)) aFaire.push({ chemin, dossier, ep });
+  }
+  const depart = Date.now();
+  let rates = 0;
+  for (const [i, { chemin, dossier, ep }] of aFaire.entries()) {
+    if (process.env.CALCUL_AVANCEMENT) fs.appendFileSync(process.env.CALCUL_AVANCEMENT, `${i} ${aFaire.length} ${i ? `~${Math.round((((Date.now() - depart) / 1000) * aFaire.length) / i)}` : '?'} ${chemin.split('/')[1]} épisode ${ep}\n`);
     await rienNeJoue();
     const debut = Date.now();
     try {
       const octets = await relever(chemin, ep, dossier);
-      console.log(`e${ep} : ${(octets / 1e6).toFixed(0)} Mo, ${Math.round((Date.now() - debut) / 1000)} s`);
-    } catch (e) { console.log(`e${ep} : raté, ${e.message}`); }
+      console.log(`${chemin} e${ep} : ${(octets / 1e6).toFixed(0)} Mo, ${Math.round((Date.now() - debut) / 1000)} s`);
+    } catch (e) { rates++; console.log(`${chemin} e${ep} : raté, ${e.message}`); }
   }
+  process.exit(rates ? 1 : 0);
 }

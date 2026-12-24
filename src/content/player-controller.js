@@ -11,7 +11,7 @@
   const topOrigin = origins && origins.length > 0 ? origins[origins.length - 1] : '';
   if (!/^https?:\/\/([^/]+\.)?anime-sama\.[a-z]+$/i.test(topOrigin)) return;
 
-  const { buildPassages, createSkipper, labelOf, mergeHeard } = globalThis.asPassages;
+  const { bands, buildPassages, createSkipper, labelOf, mergeHeard, TINTS } = globalThis.asPassages;
   const MAIN_CH = 'AS_PLAYER_MAIN';
   const HOST_CH = 'AS_IFRAME_HOST';
   const round = (n) => (Number.isFinite(n) ? Math.round(n * 10) / 10 : n);
@@ -38,6 +38,7 @@
     life.abort();
     viewing.stop();
     mo?.disconnect();
+    bandsEl?.remove();
     timers.forEach(clearTimeout);
   });
 
@@ -217,20 +218,25 @@
 
   const THE = { recap: 'le résumé', 'post-op-recap': 'le résumé', replay: 'la scène rejouée', opening: 'l’opening', ending: 'l’ending', intermission: 'l’eyecatch', preview: 'l’aperçu' };
   let shown = null;
+  let lastSkip = null;
+  function tellWrong(passages) {
+    if (!passages.length) return;
+    const kinds = [...new Set(passages.map((p) => p.kind))];
+    log('saut_faux', { passages: kinds, retour: video?.currentTime }, 'alerte');
+    const d = state.descriptor;
+    if (d?.listenKey) toHost('SKIP_WRONG', { listenKey: d.listenKey, episode: d.episode, kinds });
+  }
+
   const skipper = createSkipper({
     seek: goTo,
     landed({ passages, from, at }) {
       if (own) own.until = performance.now() + 4000;
+      lastSkip = { quoi: passages.map((p) => p.kind), de: round(from), vers: round(at), quand: performance.now() };
       toHost('SKIP_EXECUTED', { label: labelOf(passages), from: round(from), to: round(at), ids: passages.map((p) => p.id) });
       toMain('HIDE_CONTROLS', {});
     },
     next: (reason) => nextEpisode(reason),
-    wrong(passages) {
-      const kinds = [...new Set(passages.map((p) => p.kind))];
-      log('saut_faux', { passages: kinds, retour: video?.currentTime }, 'alerte');
-      const d = state.descriptor;
-      if (d?.listenKey) toHost('SKIP_WRONG', { listenKey: d.listenKey, episode: d.episode, kinds });
-    },
+    wrong: tellWrong,
     prompt(p) {
       if (shown) log('bouton_ignore', { passage: shown.kind, ms: Math.round(performance.now() - shown.at) });
       shown = p ? { kind: p.kind, at: performance.now() } : null;
@@ -273,6 +279,36 @@
       const m = state.timestamps?.meta || {};
       log('passages', { liste: text || 'aucun', mesures: Boolean(m.analysed), calage: m.shift || 0, sources: (m.sourcesPresent || []).join('+'), attend_une_base: Boolean(m.partial) });
     }
+    drawBands();
+  }
+
+  // --- passages en couleur sur la barre du lecteur : JW Player (Vidmoly), Video.js, Plyr. Une autre barre reste comme elle est.
+  const RAILS = '.jw-slider-time .jw-slider-container, .vjs-progress-holder, .plyr__progress';
+  const HEAD = ':scope > .jw-knob, :scope > .vjs-play-progress';
+  let bandsEl = null;
+  let drawn = '';
+  function drawBands() {
+    const shown = !preloading && state.settings?.enabled && state.settings.showBands !== false;
+    const rail = shown && video ? document.querySelector(RAILS) : null;
+    const list = rail ? bands(skipper.passages, video.duration) : [];
+    const key = JSON.stringify(list);
+    if (key === drawn && (!list.length || bandsEl?.parentNode === rail)) return;
+    drawn = key;
+    bandsEl?.remove();
+    if (!list.length) return;
+    if (getComputedStyle(rail).position === 'static') rail.style.position = 'relative';
+    bandsEl = document.createElement('div');
+    bandsEl.className = 'as-bands';
+    bandsEl.style.cssText = 'position:absolute;left:0;right:0;top:50%;height:4px;margin-top:-2px;pointer-events:none';
+    for (const { kind, from, to, sure } of list) {
+      const part = document.createElement('i');
+      part.dataset.kind = kind;
+      part.style.cssText = `position:absolute;top:0;bottom:0;left:${(from * 100).toFixed(3)}%;width:${((to - from) * 100).toFixed(3)}%;min-width:3px;border-radius:1px;background:${TINTS[kind]};opacity:${sure ? 0.85 : 0.4}`;
+      bandsEl.append(part);
+    }
+    // Sous la poignée, pour qu'elle reste visible
+    rail.insertBefore(bandsEl, rail.querySelector(HEAD));
+    log('barre_coloree', { passages: list.length });
   }
 
   const canAdvance = () => Boolean(state.settings?.autoNextEpisode && (state.hasNextEpisode || state.hasNextSeason));
@@ -303,9 +339,11 @@
   function warmAhead(t) {
     if (!state.settings.preloadPostOpening) return;
     for (const p of skipper.passages) {
-      if (p.start < t - 1 || p.kind === 'preview' || (p.kind === 'ending' && !p.scene) || p.mode !== 'auto') continue;
+      // Le bouton « Passer » est à l'écran : son arrivée aussi se prépare, sinon l'appui attend le réseau
+      const offered = p.mode === 'button' && p.goal && t >= p.start && t < p.stop;
+      if (!offered && (p.start < t - 1 || p.kind === 'preview' || (p.kind === 'ending' && !p.scene) || p.mode !== 'auto')) continue;
       if (p.start > 180 && p.start - t > 60) return;
-      let to = p.stop;
+      let to = offered ? p.goal : p.stop;
       for (const q of skipper.passages) if (q.start > p.start && q.start <= to + 3.5 && q.stop > to && q.kind !== 'ending' && q.kind !== 'preview') to = q.stop;
       const key = Math.round(to);
       if (warmed.has(key)) continue;
@@ -378,6 +416,7 @@
       watchBuffer();
       warmAhead(t);
       prepareNext(t);
+      drawBands();
     }
   }
 
@@ -856,9 +895,20 @@
       toHost('ACTIVATED_OK', { currentTime: round(video?.currentTime), duration: video?.duration || null });
     },
     UNDO_SKIP(p) {
-      skipper.block(p?.ids || []);
+      const ids = p?.ids || [];
+      tellWrong(skipper.passages.filter((x) => ids.includes(x.id)));
+      skipper.block(ids);
       log('annule_par_lui', { vers: p?.from });
       if (Number.isFinite(p?.from)) goTo(Math.max(0, p.from));
+    },
+    // Son clic sur « Raté » : l'instant, et tout ce qu'il faut pour comprendre sans rien lui demander
+    REPORT() {
+      log('rate', {
+        dernier_saut: lastSkip && { quoi: lastSkip.quoi, de: lastSkip.de, vers: lastSkip.vers, il_y_a_s: Math.round((performance.now() - lastSkip.quand) / 1000) },
+        passages: skipper.passages.map((x) => ({ quoi: x.kind, de: round(x.start), a: round(x.stop), mode: x.mode, etat: skipper.stateOf(x.id), doute: x.doubt || null })),
+        reserve: video ? bufferedEnd() - video.currentTime : null, en_pause: video?.paused ?? null, en_panne: broken, lien_min: linkAge()
+      }, 'alerte');
+      toHost('REPORTED', { at: video?.currentTime });
     },
     MANUAL_SKIP(p) {
       const asked = skipper.passages.find((x) => x.id === p?.id);

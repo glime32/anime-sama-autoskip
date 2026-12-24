@@ -21,7 +21,7 @@
     contextInvalidated = true;
     destroyPreloader();
     dropRescue();
-    for (const el of [hudRoot, nextBannerEl, cornerFsBtn, statusChipEl, kindEl]) el?.remove();
+    for (const el of [hudRoot, nextBannerEl, cornerFsBtn, missBtn, statusChipEl, kindEl]) el?.remove();
   });
 
   const HOST_BRIDGE = 'AS_HOST_BRIDGE';
@@ -84,6 +84,8 @@
   let nextBannerEl = null;
   let nextBannerTimer = null;
   let cornerFsBtn = null;
+  let missBtn = null;
+  let missTimer = null;
   let statusChipEl = null;
   let mouseIdleTimer = null;
 
@@ -231,6 +233,18 @@
         container.classList.remove('as-user-active');
       });
       container.appendChild(cornerFsBtn);
+      missBtn?.remove();
+      missBtn = document.createElement('button');
+      missBtn.type = 'button';
+      missBtn.id = 'asMissBtn';
+      missBtn.className = 'as-corner-fs as-corner-miss';
+      missBtn.title = 'Un saut raté ou manquant : noter cet instant';
+      missBtn.textContent = 'Raté';
+      missBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        reportMiss();
+      });
+      container.appendChild(missBtn);
     }
 
     // Discreet status chip next to player controls (outside video surface)
@@ -274,16 +288,34 @@
       return;
     }
 
+    // Les mêmes couleurs que sur la barre du lecteur : la pastille lui sert de légende
     const parts = [];
-    if (currentTimestamps?.recap) parts.push(`Rés ${formatTime(currentTimestamps.recap.end)}`);
-    if (currentTimestamps?.opening) parts.push(`OP ${formatTime(currentTimestamps.opening.start)}`);
-    if (currentTimestamps?.intermissions?.length) parts.push(`Mid ${formatTime(currentTimestamps.intermissions[0].start)}`);
-    if (currentTimestamps?.ending) parts.push(`ED ${formatTime(currentTimestamps.ending.start)}`);
-    if (currentTimestamps?.postCredits) parts.push('Post-générique');
-    if (preloadState?.ready) parts.push('Suivant prêt');
+    const add = (text, kind) => {
+      const part = document.createElement('span');
+      part.textContent = text;
+      if (kind && settings?.showBands !== false) part.style.color = globalThis.asPassages.TINTS[kind];
+      parts.push(' · ', part);
+    };
+    if (currentTimestamps?.recap) add(`Rés ${formatTime(currentTimestamps.recap.end)}`, 'recap');
+    if (currentTimestamps?.opening) add(`OP ${formatTime(currentTimestamps.opening.start)}`, 'opening');
+    if (currentTimestamps?.intermissions?.length) add(`Mid ${formatTime(currentTimestamps.intermissions[0].start)}`, 'eyecatch');
+    if (currentTimestamps?.ending) add(`ED ${formatTime(currentTimestamps.ending.start)}`, 'ending');
+    if (currentTimestamps?.postCredits) add('Post-générique');
+    if (preloadState?.ready) add('Suivant prêt');
 
     dot.dataset.state = parts.length > 0 ? 'active' : 'idle';
-    txt.textContent = parts.length > 0 ? `AutoSkip · ${parts.join(' · ')}` : 'AutoSkip · Analyse…';
+    txt.replaceChildren('AutoSkip', ...(parts.length ? parts : [' · Analyse…']));
+  }
+
+  function reportMiss() {
+    clearTimeout(missTimer);
+    giveKeyboard();
+    sendToActiveIframe('REPORT');
+    // Pas de réponse : le lecteur lui-même est peut-être ce qui rate
+    missTimer = setTimeout(() => {
+      say('rate', { lecteur_sans_reponse: true, plein_ecran: isHostFullscreen() }, 'alerte');
+      showNextEpisodeBanner('Noté', 'Dis juste « raté » à Claude', 'RATÉ');
+    }, 1000);
   }
 
   function buildTabStatusPayload() {
@@ -1368,6 +1400,12 @@
       case 'SKIP_WRONG': {
         // Le lecteur dit l'épisode lui-même : à la fin, la page est peut-être déjà passée au suivant
         if (payload?.listenKey) sendRuntime({ type: MSG.WRONG, ...payload });
+        break;
+      }
+
+      case 'REPORTED': {
+        clearTimeout(missTimer);
+        showNextEpisodeBanner(`Noté à ${formatTime(payload?.at)}`, 'Dis juste « raté » à Claude', 'RATÉ');
         break;
       }
 

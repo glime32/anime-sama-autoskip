@@ -83,7 +83,9 @@ try {
     if (passe && sortir && !sorti && Date.now() - passe > 12000) { sorti = true; dire('il quitte le plein écran'); await js(page, 'document.exitFullscreen()'); }
     if (passe && Date.now() - passe > (sortir ? 30000 : 8000)) break;
   }
-  dire('fin', JSON.stringify(await etat()));
+  const fini = await etat();
+  dire('fin', JSON.stringify(fini));
+  if (!passe || fini.pause || Boolean(fini.plein) !== (plein && !sortir)) { dire('RATÉ : la suite ne joue pas comme avant'); process.exitCode = 1; }
   if (image) {
     if (await js(page, 'Boolean(document.fullscreenElement)')) await js(page, 'document.exitFullscreen()');
     await js(page, 'window.scrollTo(0, 0)');
@@ -108,8 +110,9 @@ try {
   for (const { t, n, e, d } of lignes.filter((x) => /suite|page|lecture_|plein|precharge|connexion|refus|erreur/.test(x.e))) console.log(`      ${t.slice(11, 23)} ${n || ''} ${e} ${JSON.stringify(d).slice(0, 260)}`);
 } catch (e) {
   dire('échec', e.message);
+  process.exitCode ??= 1;
 } finally {
   h.fermer();
 }
 void touche;
-process.exit(0);
+process.exit();

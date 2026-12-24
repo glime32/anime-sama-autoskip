@@ -179,6 +179,23 @@
     return changes;
   }
 
+  // Les passages en parts de la barre de lecture. sure : sauté d'office ; sinon, seulement proposé
+  // Pas de bleu : c'est la couleur de la partie déjà lue chez Vidmoly
+  const TINTS = { opening: '#fb7185',ending: '#34d399', recap: '#fbbf24', eyecatch: '#e5e9f0' };
+  const BAND = { opening: 'opening', ending: 'ending', recap: 'recap', 'post-op-recap': 'recap', replay: 'recap', intermission: 'eyecatch' };
+  function bands(passages, duration) {
+    if (!(duration > 0)) return [];
+    const out = [];
+    for (const p of passages.filter((x) => BAND[x.kind] && x.start < duration)) {
+      const band = { kind: BAND[p.kind], from: p.start / duration, to: Math.min(1, p.stop / duration), sure: p.mode === 'auto' };
+      const last = out.at(-1);
+      // Un résumé prouvé par morceaux : une seule bande
+      if (last?.kind === band.kind && last.sure === band.sure && band.from - last.to < 1 / duration) last.to = band.to;
+      else out.push(band);
+    }
+    return out;
+  }
+
   // Pour un épisode qui se lance seul : où le commencer, et l'arrivée du premier saut suivant (à mettre au chaud)
   function landing(passages) {
     const list = passages.filter((p) => p.mode === 'auto' && p.kind !== 'ending' && p.kind !== 'preview');
@@ -393,5 +410,5 @@
     return `${text} ${names.length > 1 ? 'passés' : feminine ? 'passée' : 'passé'}`;
   }
 
-  globalThis.asPassages = { buildPassages, createSkipper, labelOf, landing, mergeHeard };
+  globalThis.asPassages = { bands, buildPassages, createSkipper, labelOf, landing, mergeHeard, TINTS };
 })();

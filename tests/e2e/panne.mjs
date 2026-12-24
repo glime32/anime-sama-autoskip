@@ -160,7 +160,12 @@ try {
     if (cle !== avant) dire(JSON.stringify(e));
     avant = cle;
   }
-  dire('fin', JSON.stringify(await etat()));
+  const [a, b] = [await etat(), await attendre(3000).then(etat)];
+  dire('fin', JSON.stringify(b));
+  // Quelle que soit la panne, à la fin ça joue
+  const joue = !b.pause && b.pret > 2 && b.t > a.t + 1;
+  if (!joue) dire('RATÉ : la lecture ne repart pas');
+  process.exitCode = joue ? 0 : 1;
   let fond = null;
   for (let i = 0; i < 10 && !fond; i++) {
     fond = (await h.cibles()).find((c) => c.type === 'service_worker' && c.url.includes('service-worker'));
@@ -170,7 +175,8 @@ try {
   for (const { t, n, e, d } of lignes.filter((x) => /suite|page|lecture|pause|plein|precharge|refus|erreur|secours|panne|muet|malade|serveur|saut|chaud/.test(x.e))) console.log(`      ${t.slice(11, 23)} ${n || ''} ${e} ${JSON.stringify(d).slice(0, 260)}`);
 } catch (e) {
   dire('échec', e.message);
+  process.exitCode ??= 1;
 } finally {
   h.fermer();
 }
-process.exit(0);
+process.exit();

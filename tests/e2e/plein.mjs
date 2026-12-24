@@ -151,9 +151,11 @@ try {
     dire('pub fermée, plein écran :', revenu, JSON.stringify(await js(page, 'suivi.map((x) => x[1])')));
   }
   dire(rates ? `${rates} PERDUS` : 'tout tient');
+  process.exitCode = rates ? 1 : 0;
 } catch (e) {
   dire('échec', e.stack);
+  process.exitCode = 1;
 } finally {
   h.fermer();
 }
-process.exit(0);
+process.exit();

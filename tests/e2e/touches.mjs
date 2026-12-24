@@ -48,6 +48,7 @@ async function essayer(titre) {
     const b = await video();
     faits.push(`${nom} ${bon(a, b) ? 'OUI' : 'NON'} (${a.t.toFixed(1)}${a.pause ? ' pause' : ''} → ${b.t.toFixed(1)}${b.pause ? ' pause' : ''})`);
   }
+  if (faits.some((x) => x.includes(' NON '))) process.exitCode = 1;
   dire(`${titre} | plein écran ${await js(page, 'Boolean(document.fullscreenElement)')} | focus sur ${ou} |`, faits.join(' | '));
 }
 const joue = async () => { for (let i = 0; i < 40; i++) { const v = await video(); if (!v.pause && v.pret >= 3) return true; await attendre(300); } return false; };
@@ -82,11 +83,13 @@ try {
   if (suivant) { await attendre(2500); await h.cdp('Runtime.evaluate', { userGesture: true, expression: `(() => { const j = window.jwplayer?.(); document.querySelector('video').muted = true; j?.play ? j.play(true) : document.querySelector('video').play(); })()` }, await cadre()); }
   const ok = await joue();
   await attendre(2500);
+  if (!change || !ok) process.exitCode = 1;
   dire(change && ok ? 'passé à' : 'PAS PASSÉ', await js(page, `location.pathname + ' épisode ' + (document.getElementById('selectEpisodes').selectedIndex + 1)`));
   await essayer('épisode suivant');
 } catch (e) {
   dire('échec', e.message);
+  process.exitCode = 1;
 } finally {
   h.fermer();
 }
-process.exit(0);
+process.exit();

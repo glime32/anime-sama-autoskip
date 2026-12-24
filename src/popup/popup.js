@@ -5,6 +5,7 @@ const BOOL_KEYS = [
   'skipSiteIntro',
   'protectPostCredits',
   'showEpisodeKind',
+  'showBands',
   'preListen',
   'autoNextEpisode',
   'autoNextSeason',
