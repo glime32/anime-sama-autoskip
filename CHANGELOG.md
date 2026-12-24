@@ -1,5 +1,12 @@
 # Journal
 
+## 2.6.7 · Plus rien à sauter à la main · 24/12/2026
+
+- Avancer à la flèche ne désarme plus aucun saut : si on arrive dans un opening, un résumé ou un ending, le reste est sauté. Avant, il fallait continuer à la main jusqu'au bout. Reculer dedans, ou viser un endroit dans la barre, l'arrête toujours.
+- Revoir un résumé ne fait plus jouer l'opening qui le suit.
+- Touche S : passe jusqu'à sa fin exacte tout passage connu, bouton affiché ou non.
+- Une version neuve ne se charge plus jamais pendant une vidéo : elle attend une pause.
+
 ## 2.6.6 · Journal de ce qui est regardé, résumés d'avant l'opening · 24/12/2026
 
 - Journal, sur l'appareil seulement : chaque morceau regardé au dixième de seconde (vitesse, onglet visible, son coupé), chaque bouton montré, cliqué ou ignoré, où commence un épisode enchaîné, et pour chaque saut la règle qui a décidé et ses preuves. 60 lignes par heure, 0,2 ms de calcul par minute de vidéo.

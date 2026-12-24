@@ -84,6 +84,9 @@ const prefetchedSeasonProgress = new Map();
 // Serialize season prefetches so rapid season switching never creates parallel network bursts
 let prefetchChain = Promise.resolve();
 
+// Une version neuve attend la fin de l'épisode, ou une pause (recharge-seule.js)
+globalThis.attendreRecharge = async () => (await chrome.tabs.query({ audible: true })).some((t) => /^https:\/\/([^/]+\.)?anime-sama\./.test(t.url || ''));
+
 // Helium ne remet pas les scripts dans les pages déjà ouvertes : sans ça, l'épisode en cours
 // ne serait plus sauté après une mise à jour. Avant la 2.1.0, l'ancien script ne sait pas s'effacer.
 chrome.runtime.onInstalled.addListener(async ({ reason, previousVersion }) => {

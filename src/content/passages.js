@@ -15,6 +15,8 @@
   const RETRY_MS = 1500;
   const GIVE_UP_MS = 15000;
   const TRIES = 3;
+  // Un appui sur la flèche droite fait 5 ou 10 s ; plus loin, il a visé un endroit dans la barre
+  const HURRY = 15;
   // Une fin donnée par une base et pas mesurée est souvent en retard de 1 à 3 s : on s'arrête avant
   const CAUTION = 1.5;
 
@@ -205,14 +207,15 @@
       return states.get(p.id);
     };
     const set = (p, phase) => { stateOf(p).phase = phase; };
-    // Le passage où il s'est mis lui-même, et ceux qui le suivent sans trou
+    // Le passage où il s'est mis lui-même, et les répétitions qui le suivent sans trou. Revoir un résumé n'est pas demander
+    // l'opening qui vient après.
     function blockAround(t) {
       const inside = passages.find((p) => t >= p.start - 0.5 && t < p.end - 0.3);
       if (!inside) return [];
       const blocked = [];
       let edge = inside.end;
       for (const p of passages) {
-        if (p !== inside && !(p.start > inside.start && p.start <= edge + JOIN && p.kind !== 'preview')) continue;
+        if (p !== inside && !(p.start > inside.start && p.start <= edge + JOIN && REPEATS.has(p.kind))) continue;
         Object.assign(stateOf(p), { phase: 'blocked', watched: 0 });
         edge = Math.max(edge, p.end);
         blocked.push(p);
@@ -349,10 +352,12 @@
         pending = null;
         lastTick = null;
         left = false;
-        chosen = to;
+        // Avancer par petits pas, c'est vouloir aller plus vite : ça ne désarme rien. Reculer, ou viser un endroit, si.
+        const hurried = to > from && to - from <= HURRY;
+        if (!hurried) chosen = to;
         // Revenir dans un passage qu'on vient de sauter : le saut était faux
         const undone = to < from ? passages.filter((p) => stateOf(p).phase === 'done' && to >= p.start - 0.5 && to < p.end - 1) : [];
-        const blocked = blockAround(to);
+        const blocked = hurried ? [] : blockAround(to);
         for (const p of passages) {
           const s = stateOf(p);
           if (!blocked.includes(p) && p.start - 0.5 > to && s.watched < 3) s.phase = 'armed';

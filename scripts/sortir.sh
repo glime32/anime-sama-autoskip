@@ -24,7 +24,8 @@ if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/autoskip/fixe" ] && "$ici/tests/banc/
 else
   rien_ne_joue
   echo "PC fixe absent : essais fixes faits ici, pas d'essai réel" >&2
-  (cd "$ici" && nice -n 19 node --test --test-concurrency=1 tests/unit/*.test.mjs > /dev/null 2>&1) || non "des essais échouent"
+  rates=$(cd "$ici" && nice -n 19 node --test --test-concurrency=1 tests/unit/*.test.mjs 2>&1) || non "des essais échouent
+$(printf '%s\n' "$rates" | grep -A12 '^✖' | head -60)"
 fi
 
 # Rien de personnel (une chaîne interdite par ligne). Le nom du site est dans celui du dépôt : permis ici.

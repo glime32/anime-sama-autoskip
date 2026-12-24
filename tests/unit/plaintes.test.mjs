@@ -73,6 +73,38 @@ test('3x19 : la répétition d une scène qu il n a pas vue (panne au 3x18) n es
   assert.deepEqual(seance(ts).lire(200).faits, [[20, 110]]);
 });
 
+const ENTIER = () => mesure({ recap: { start: 0, end: 30 }, opening: { start: 30, end: 120 }, ending: { start: 1310, end: 1400 }, preview: { start: 1400, end: 1430 } });
+
+test('flèche droite jusque dans un passage : le reste est sauté, plus besoin de continuer à la main', () => {
+  const s = seance(ENTIER()).lire(28);
+  s.aller(33).lire(200);
+  assert.deepEqual(s.faits, [[33, 120]]);
+  s.t = 1300;
+  for (const t of [1305, 1310.4]) s.aller(t);
+  s.lire(1312);
+  assert.equal(s.suivant?.raison, 'ending');
+});
+
+test('résumé avancé à la flèche, ou revu en arrière : l opening qui le suit est sauté quand même', () => {
+  const s = seance(ENTIER()).lire(3);
+  for (const t of [8, 13, 18]) s.aller(t);
+  assert.deepEqual(s.lire(200).faits, [[30, 120]]);
+  const r = seance(ENTIER()).lire(20);
+  assert.deepEqual(r.aller(5).lire(200).faits, [[30, 120]]);
+});
+
+test('un endroit visé dans la barre, au milieu d un opening : il y reste', () => {
+  const s = seance(ENTIER()).lire(5);
+  s.aller(60).lire(200);
+  assert.deepEqual(s.faits, []);
+});
+
+test('revenu dans un passage déjà sauté : il s y tient, même en avançant ensuite à la flèche', () => {
+  const s = seance(ENTIER()).lire(130);
+  s.aller(100).aller(105).lire(200);
+  assert.deepEqual(s.faits, [[30, 120]]);
+});
+
 test('résumé pas prouvé : le bouton reste quand on avance dedans, et part à la fin', () => {
   const s = seance(mesure({ recap: { start: 0, end: 42.5 }, opening: { start: 42.5, end: 132 } })).lire(2.9);
   assert.equal(s.affiche, 'recap');

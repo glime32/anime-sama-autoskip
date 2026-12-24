@@ -867,6 +867,12 @@
       if (asked?.kind === 'ending' && !asked.scene && canAdvance()) nextEpisode('bouton');
       else if (asked && video) skipper.skipNow(asked.id, video.currentTime);
     },
+    // Touche S : le passage où il est, bouton affiché ou non
+    SKIP_HERE() {
+      const t = video?.currentTime;
+      const here = preloading ? null : skipper.passages.find((x) => t >= x.start - 0.5 && t < x.stop - 0.3);
+      if (here) orders.MANUAL_SKIP({ id: here.id });
+    },
     AUDIO_FOUND: (p) => applyAudio(p || {})
   };
 
@@ -885,7 +891,7 @@
       e.stopPropagation();
       if (!e.repeat) toHost('REQUEST_HOST_FULLSCREEN', { toggle: true });
     } else if (k === 'u') toHost('REQUEST_UNDO_KEY', {});
-    else if (k === 's') toHost('SKIP_KEY', {});
+    else if (k === 's') orders.SKIP_HERE();
   }, { capture: true });
 
   mo = new MutationObserver(() => {

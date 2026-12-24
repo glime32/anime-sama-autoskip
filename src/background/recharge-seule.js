@@ -27,6 +27,8 @@
     try {
       const r = await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' });
       if ((await r.json()).version === chrome.runtime.getManifest().version) return;
+      // L'extension peut demander d'attendre (une vidéo joue) : on redemande cinq minutes plus tard
+      if (await globalThis.attendreRecharge?.().catch(() => false)) return;
       await noter().catch(() => {});
       chrome.runtime.reload();
     } catch {}

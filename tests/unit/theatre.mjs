@@ -64,7 +64,7 @@ export function ouvrirTheatre({ lire = version(null), obeit = () => true, duree 
   });
   const monde = (plus) => {
     const c = vm.createContext({
-      console, Event, EventTarget, AbortController, Set, Map, Math, JSON, Promise, URL, HTMLVideoElement, document: doc,
+      console, Event, CustomEvent, EventTarget, AbortController, Set, Map, Math, JSON, Promise, URL, HTMLVideoElement, document: doc,
       performance: { now: () => horloge },
       Date: class extends Date { static now() { return 1.79e12 + horloge; } },
       setTimeout: (f, ms) => poser(f, ms, false),
@@ -83,10 +83,13 @@ export function ouvrirTheatre({ lire = version(null), obeit = () => true, duree 
   const ecrire = (e, d) => journal.push({ e, ...d });
   for (const { code, chrome } of autres) vm.runInContext(code, monde({ chrome }));
   const contexte = monde({ journal: { noter: ecrire, alerte: ecrire, erreur: ecrire } });
-  for (const f of ['src/content/passages.js', 'src/content/viewing.js', 'src/content/player-controller.js']) {
-    const code = lire(f);
-    if (code) vm.runInContext(code, contexte, { filename: f });
-  }
+  const charger = (c) => {
+    for (const f of ['src/content/passages.js', 'src/content/viewing.js', 'src/content/player-controller.js']) {
+      const code = lire(f);
+      if (code) vm.runInContext(code, c, { filename: f });
+    }
+  };
+  charger(contexte);
 
   const ordre = (command, payload) => {
     const e = new Event('message');
@@ -120,6 +123,11 @@ export function ouvrirTheatre({ lire = version(null), obeit = () => true, duree 
   };
 
   return {
+    // Une mise à jour : l'extension remet ses scripts dans la page ouverte, et l'ancien n'a plus le droit d'écrire
+    remplacer() {
+      vm.runInContext('journal = undefined', contexte);
+      charger(monde({ journal: { noter: ecrire, alerte: ecrire, erreur: ecrire } }));
+    },
     dire, dit: (event) => recu.filter((m) => m.event === event), video, ordre, avancer, sauts, journal, evt, recu,
     // Un vrai appui de lui dans le lecteur
     toucher(type = 'pointerdown', plus = {}) {

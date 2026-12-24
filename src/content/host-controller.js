@@ -431,9 +431,6 @@
   function hideSkipPrompt() {
     if (promptEl) promptEl.hidden = true;
   }
-  function pressSkip() {
-    if (promptEl && !promptEl.hidden) promptEl.querySelector('button')?.click();
-  }
 
   // --- Persistent Host-Container Fullscreen ---
   // Une sortie qu'il n'a pas demandée (une pub qui ouvre une page, une boîte du navigateur) : on y retourne, une fois
@@ -1435,11 +1432,6 @@
         break;
       }
 
-      case 'SKIP_KEY': {
-        pressSkip();
-        break;
-      }
-
       case 'NOTE_AUDIO': {
         noteAudio(activeIframe, payload);
         break;
@@ -1516,7 +1508,7 @@
     } else if (k === 'u' && lastUndo) {
       e.preventDefault();
       performUndo();
-    } else if (k === 's') pressSkip();
+    } else if (k === 's') sendToActiveIframe('SKIP_HERE');
   });
 
   // Bootstrap

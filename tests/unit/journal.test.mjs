@@ -41,6 +41,22 @@ test('un épisode entier : chaque seconde est vue, sautée ou loupée, avec sa r
   assert.ok(Math.abs(main - 30) < 3, `avance à la main : ${main} s`);
 });
 
+test('touche S : une seule, et le passage est passé jusqu à sa fin ; hors d un passage, rien', () => {
+  const t = ouvrirTheatre();
+  t.commencer({ ...horaires(), opening: { start: 60, end: 150, source: 'ecoute', confidence: 0.99 }, recap: { start: 0, end: 60, source: 'images' } }, { episodeIndex: 15, descriptor: fiche });
+  t.lire(10);
+  assert.equal(t.dit('SHOW_SKIP_PROMPT').at(-1).payload.label, 'Passer le résumé');
+  t.toucher('keydown', { key: 's' });
+  t.lire(2);
+  // Le résumé, et l'opening qui le touche, d'un seul coup
+  assert.ok(Math.abs(t.video.currentTime - 151.7) < 1, `${t.video.currentTime}`);
+  assert.ok(t.journal.some((l) => l.e === 'bouton_passer') && !t.journal.some((l) => l.e === 'bouton_ignore'));
+  const n = t.sauts.length;
+  t.toucher('keydown', { key: 's' });
+  t.lire(2);
+  assert.equal(t.sauts.length, n);
+});
+
 test('panne en pleine scène : le morceau manqué, sa raison et le lien pour y revenir', () => {
   const ep = { serie: 36456, saison: 3, ep: 16 };
   const texte = relire([
@@ -62,9 +78,10 @@ test('coût : quelques dizaines de lignes par épisode, moins d une milliseconde
   let lignes = 0;
   let ms = 0;
   const v = createViewing(() => lignes++, () => ms);
-  const debut = process.hrtime.bigint();
+  const debut = process.cpuUsage();
   for (let t = 0; t < 86400; t += 0.25) { ms += 250; v.tick(t, { rate: 1, visible: true, muted: false }); }
-  const parMinute = Number(process.hrtime.bigint() - debut) / 1e6 / 1440;
+  const { user, system } = process.cpuUsage(debut);
+  const parMinute = (user + system) / 1000 / 1440;
   assert.ok(lignes <= 1440, `${lignes} lignes pour 24 h`);
   assert.ok(parMinute < 1, `${parMinute} ms par minute de vidéo`);
   console.log(`# ${(lignes / 24).toFixed(0)} lignes par heure, ${(parMinute * 1000).toFixed(0)} µs de calcul par minute de vidéo`);
