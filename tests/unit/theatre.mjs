@@ -83,7 +83,7 @@ export function ouvrirTheatre({ lire = version(null), obeit = () => true, duree 
   const ecrire = (e, d) => journal.push({ e, ...d });
   for (const { code, chrome } of autres) vm.runInContext(code, monde({ chrome }));
   const contexte = monde({ journal: { noter: ecrire, alerte: ecrire, erreur: ecrire } });
-  for (const f of ['src/content/passages.js', 'src/content/player-controller.js']) {
+  for (const f of ['src/content/passages.js', 'src/content/viewing.js', 'src/content/player-controller.js']) {
     const code = lire(f);
     if (code) vm.runInContext(code, contexte, { filename: f });
   }

@@ -73,6 +73,16 @@ test('3x19 : la répétition d une scène qu il n a pas vue (panne au 3x18) n es
   assert.deepEqual(seance(ts).lire(200).faits, [[20, 110]]);
 });
 
+test('résumé pas prouvé : le bouton reste quand on avance dedans, et part à la fin', () => {
+  const s = seance(mesure({ recap: { start: 0, end: 42.5 }, opening: { start: 42.5, end: 132 } })).lire(2.9);
+  assert.equal(s.affiche, 'recap');
+  for (const vers of [12.9, 23, 33.1]) {
+    assert.equal(s.aller(vers).affiche, 'recap', `à ${vers} s`);
+    assert.equal(s.lire(vers + 1).affiche, 'recap', `à ${vers + 1} s`);
+  }
+  assert.equal(s.aller(60).affiche, null);
+});
+
 test('23/12 23 h 12 : il revient dans un résumé sauté → ce saut est noté faux, et n est plus fait', () => {
   const ts = mesure({ opening: { start: 20, end: 110 }, repeats: [repete('post-op-recap', 110, 149.5)] });
   const s = seance(ts).lire(160);

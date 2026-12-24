@@ -208,7 +208,7 @@ test('l oreille connaît l opening de la saison et ne l entend pas là où une b
   t.ordre('AUDIO_FOUND', { found: { segs: [] }, epoch: 0, endSec: 60 });
   t.lire(40);
   assert.equal(t.annonces().length, 0);
-  assert.ok(t.recu.some((m) => m.event === 'SHOW_SKIP_PROMPT' && m.payload.label === 'Passer : opening'));
+  assert.ok(t.recu.some((m) => m.event === 'SHOW_SKIP_PROMPT' && m.payload.label === 'Passer l’opening'));
 });
 
 test('s il touche au lecteur, c est lui qui décide : retour dans l ending juste après le saut', () => {

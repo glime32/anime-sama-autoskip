@@ -1,5 +1,13 @@
 # Journal
 
+## 2.6.6 · Journal de ce qui est regardé, résumés d'avant l'opening · 24/12/2026
+
+- Journal, sur l'appareil seulement : chaque morceau regardé au dixième de seconde (vitesse, onglet visible, son coupé), chaque bouton montré, cliqué ou ignoré, où commence un épisode enchaîné, et pour chaque saut la règle qui a décidé et ses preuves. 60 lignes par heure, 0,2 ms de calcul par minute de vidéo.
+- `tools/vu.mjs` relit ce journal : vu, sauté et loupé, épisode par épisode, en couleur, avec le lien pour revenir à la scène. `tools/vu.mjs 3x16` pour un épisode, `--tout` pour tous.
+- Un épisode d'avant compte comme vu, sauf s'il s'est arrêté avant la scène ou si elle a été sautée. Avant, il fallait la preuve qu'il l'avait vue. C'est jugé au moment de passer au suivant, pas 45 s avant.
+- 3x23 (0:00 à 0:42) et 3x25 (0:00 à 0:35) : résumé sauté d'office. Les images et les sous-titres sont ceux de l'épisode d'avant, seule la bande-son est refaite.
+- Quand un résumé n'est pas sauté : grand bouton « Passer le résumé », touche S. Il reste quand on avance dans le résumé, au lieu de partir au premier appui.
+
 ## 2.6.5 · Saisons 6 à 8 · 23/12/2026
 
 ### Nouveau

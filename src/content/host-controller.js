@@ -418,10 +418,11 @@
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'as-pill-btn as-pill-primary';
-    btn.textContent = data.label || 'Passer';
+    btn.append(data.label || 'Passer', Object.assign(document.createElement('kbd'), { textContent: 'S' }));
     btn.addEventListener('click', () => {
       promptEl.hidden = true;
       sendToIframe(getActiveIframe(), 'MANUAL_SKIP', data);
+      giveKeyboard();
     });
     promptEl.appendChild(btn);
     promptEl.hidden = false;
@@ -429,6 +430,9 @@
 
   function hideSkipPrompt() {
     if (promptEl) promptEl.hidden = true;
+  }
+  function pressSkip() {
+    if (promptEl && !promptEl.hidden) promptEl.querySelector('button')?.click();
   }
 
   // --- Persistent Host-Container Fullscreen ---
@@ -709,7 +713,8 @@
       title: from.title,
       episodeIndex: nextIdx,
       episodeLabel: (!season && from.nextEpisodeLabel) || `Episode ${nextIdx + 1}`,
-      totalEpisodes: season?.total ?? (from.totalEpisodes || 0)
+      totalEpisodes: season?.total ?? (from.totalEpisodes || 0),
+      ahead: true
     };
     const [resolved, tsResp] = await Promise.all([resolving, sendRuntime({ type: MSG.FETCH_TIMESTAMPS, payload: request })]);
 
@@ -759,6 +764,22 @@
     sendToIframe(active, command, payload);
   }
 
+  // Le suivant a été préparé avant la fin de celui-ci : ce qu'il en a vu depuis décide si ses répétitions sont sautées
+  const watched = { key: '', ranges: [] };
+  function noteWatched({ listenKey, episode, ranges }) {
+    const key = `${listenKey}:${episode}`;
+    if (watched.key !== key) Object.assign(watched, { key, ranges: [] });
+    watched.ranges.push(...ranges);
+  }
+  function judgeSeen(pre) {
+    const here = (pre.timestamps?.repeats || []).filter((r) => watched.key === `${pre.descriptor?.listenKey}:${r.from.ep}`);
+    const missed = here.filter((r) => r.seen && !globalThis.asViewing.presumedSeen(watched.ranges, r.from.at, r.from.at + r.end - r.start));
+    if (!missed.length) return;
+    for (const r of missed) r.seen = false;
+    Object.assign(pre, landing(pre.timestamps));
+    say('original_pas_vu', { passages: missed.map((r) => `${r.kind} ${r.start}→${r.end}`), depart: pre.preloadTargetStart });
+  }
+
   // Échange les cadres sur place : le nouveau joue tout de suite, le plein écran reste
   async function swapTo(pre, { paused = false, kicker, title, note } = {}) {
     clearTimeout(pre.timer);
@@ -766,6 +787,7 @@
     else {
       preloadState = null;
       dropRescue();
+      judgeSeen(pre);
     }
 
     const oldIframe = getActiveIframe();
@@ -1341,10 +1363,14 @@
         break;
       }
 
-      case 'WATCHED':
+      case 'WATCHED': {
+        noteWatched(payload);
+        break;
+      }
+
       case 'SKIP_WRONG': {
         // Le lecteur dit l'épisode lui-même : à la fin, la page est peut-être déjà passée au suivant
-        if (payload?.listenKey) sendRuntime({ type: event === 'WATCHED' ? MSG.WATCHED : MSG.WRONG, ...payload });
+        if (payload?.listenKey) sendRuntime({ type: MSG.WRONG, ...payload });
         break;
       }
 
@@ -1406,6 +1432,11 @@
 
       case 'REQUEST_UNDO_KEY': {
         performUndo();
+        break;
+      }
+
+      case 'SKIP_KEY': {
+        pressSkip();
         break;
       }
 
@@ -1485,7 +1516,7 @@
     } else if (k === 'u' && lastUndo) {
       e.preventDefault();
       performUndo();
-    }
+    } else if (k === 's') pressSkip();
   });
 
   // Bootstrap

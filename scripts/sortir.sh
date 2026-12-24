@@ -10,6 +10,7 @@ main=$(git -C "$ici" worktree list --porcelain | awk '/^worktree /{w=$2} /^branc
 branche=$(git -C "$ici" branch --show-current)
 v=$(jq -r .version "$ici/manifest.json")
 non() { echo "pas sorti : $1" >&2; exit 1; }
+rien_ne_joue() { ! playerctl -a status 2> /dev/null | grep -q Playing || non "une vidéo joue"; }
 
 [ -n "$message" ] && [ -n "$nom" ] || non "il faut un message et un nom"
 [ "$branche" != main ] || non "à lancer depuis la branche de travail"
@@ -17,11 +18,13 @@ non() { echo "pas sorti : $1" >&2; exit 1; }
 [ -z "$(git -C "$main" status --porcelain)" ] || non "$main a des modifications"
 ! git -C "$ici" rev-parse -q --verify "refs/tags/v$v" > /dev/null || non "v$v existe déjà"
 grep -q "^## $v " "$ici/CHANGELOG.md" || non "CHANGELOG sans $v"
-# Sur l'autre PC s'il répond : le portable est souvent sur des genoux
-if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/autoskip/fixe" ]; then
-  "$ici/tests/banc/fixe.sh" 'node --test tests/unit/*.test.mjs > /dev/null 2>&1 && echo tout-passe' 2> /dev/null | grep -q tout-passe || non "des essais échouent, ou le PC fixe ne répond pas"
+# Sur l'autre PC s'il répond : le portable est souvent sur des genoux. Sinon ici, un à la fois, et jamais pendant une vidéo
+if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/autoskip/fixe" ] && "$ici/tests/banc/fixe.sh" 'echo present' 2> /dev/null | grep -q present; then
+  "$ici/tests/banc/fixe.sh" 'node --test tests/unit/*.test.mjs > /dev/null 2>&1 && echo tout-passe' 2> /dev/null | grep -q tout-passe || non "des essais échouent sur le PC fixe"
 else
-  (cd "$ici" && node --test tests/unit/*.test.mjs > /dev/null 2>&1) || non "des essais échouent"
+  rien_ne_joue
+  echo "PC fixe absent : essais fixes faits ici, pas d'essai réel" >&2
+  (cd "$ici" && nice -n 19 node --test --test-concurrency=1 tests/unit/*.test.mjs > /dev/null 2>&1) || non "des essais échouent"
 fi
 
 # Rien de personnel (une chaîne interdite par ligne). Le nom du site est dans celui du dépôt : permis ici.
@@ -35,6 +38,7 @@ if [ -f "$liste" ]; then
 fi
 
 git -C "$main" pull -q --ff-only
+rien_ne_joue
 git -C "$main" read-tree -m -u HEAD "$branche"
 git -C "$main" checkout -q HEAD -- update.xml
 git -C "$main" commit -q -m "v$v : $message"

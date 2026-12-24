@@ -313,7 +313,7 @@ async function fetchAndFuseForEpisode(payload) {
     startThemes({ type: 'themes', malId: descriptor.malId, episodes: [malEpisode, malEpisode + 1], listenKey, episode: descriptor.episode });
   }
   fused.meta.absentThemes = official?.absent || [];
-  await applyWatched(fused, listenKey, descriptor.episode);
+  await applyWatched(fused, listenKey, descriptor.episode, Boolean(payload.ahead));
   if (actualDuration) noteDecision(descriptor, fused);
 
   return {

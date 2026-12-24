@@ -1,0 +1,11 @@
+{
+  "_": "Résumés jugés à l'œil : mêmes images dans le même ordre, et mêmes sous-titres (soustitres.mjs). La bande-son y est souvent refaite, donc repetes.mjs ne les voit pas.",
+  "36456": {
+    "23": { "start": [
+      { "start": 0, "end": 10, "from": { "ep": 22, "at": 1171.6 } },
+      { "start": 10, "end": 16, "from": { "ep": 22, "at": 1267.1 } },
+      { "start": 16, "end": 42.5, "from": { "ep": 22, "at": 1282.6 } }
+    ] },
+    "25": { "start": [{ "start": 0, "end": 35, "from": { "ep": 24, "at": 1269.7 } }] }
+  }
+}

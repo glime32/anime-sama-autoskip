@@ -141,7 +141,7 @@ export function decide({ found, base: told, duration }) {
 
   // Morceaux répétés, prouvés par l'image et le son (tests/banc/repetes.mjs) : ep et at disent où est l'original
   const proven = [['start', 'recap'], ['afterOp', 'post-op-recap'], ['replay', 'replay']]
-    .flatMap(([zone, kind]) => (found.repeats?.[zone] || []).map((r) => ({ kind, start: r.start, end: r.end, from: r.from })));
+    .flatMap(([zone, kind]) => (found.repeats?.[zone] || []).map((r) => ({ kind, start: r.start, end: r.end, from: r.from, ...(r.proof ? { proof: r.proof } : {}) })));
 
   // Un générique venu d'une base seule reste jugé comme en direct (passages.js) : ses rivales restent donc visibles
   const rivals = (list) => (list || []).map((s) => (check.valid ? moved(s, check.shift) : s));

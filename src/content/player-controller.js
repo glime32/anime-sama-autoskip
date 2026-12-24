@@ -30,9 +30,13 @@
     const id = setInterval(() => { if (life.signal.aborted) clearInterval(id); else fn(); }, ms);
     return id;
   };
+  const takeRest = (e) => keepPiece(JSON.parse(e.detail));
+  document.addEventListener('as-autoskip-reste', takeRest);
   document.dispatchEvent(new Event('as-autoskip-releve'));
+  document.removeEventListener('as-autoskip-reste', takeRest);
   listen(document, 'as-autoskip-releve', () => {
     life.abort();
+    viewing.stop();
     mo?.disconnect();
     timers.forEach(clearTimeout);
   });
@@ -64,12 +68,15 @@
 
   // --- journal (règle commune) : série par son numéro, jamais un titre ni une adresse
 
-  function log(event, detail = {}, level = 'noter') {
+  function lineOf(detail) {
     const d = state.descriptor;
     const line = { serie: d?.malId || null, saison: d?.season, ep: d?.episode, t: round(video?.currentTime) };
     if (preloading) line.avance = true;
     for (const [k, v] of Object.entries(detail)) line[k] = round(v);
-    globalThis.journal?.[level](event, line);
+    return line;
+  }
+  function log(event, detail = {}, level = 'noter') {
+    globalThis.journal?.[level](event, lineOf(detail));
   }
 
   // --- vidéo
@@ -208,6 +215,8 @@
     }, 250);
   }
 
+  const THE = { recap: 'le résumé', 'post-op-recap': 'le résumé', replay: 'la scène rejouée', opening: 'l’opening', ending: 'l’ending', intermission: 'l’eyecatch', preview: 'l’aperçu' };
+  let shown = null;
   const skipper = createSkipper({
     seek: goTo,
     landed({ passages, from, at }) {
@@ -223,8 +232,11 @@
       if (d?.listenKey) toHost('SKIP_WRONG', { listenKey: d.listenKey, episode: d.episode, kinds });
     },
     prompt(p) {
-      if (p) toHost('SHOW_SKIP_PROMPT', { id: p.id, label: `Passer : ${labelOf([p]).replace(/ passée?$/, '').toLowerCase()}` });
-      else toHost('HIDE_SKIP_PROMPT', {});
+      if (shown) log('bouton_ignore', { passage: shown.kind, ms: Math.round(performance.now() - shown.at) });
+      shown = p ? { kind: p.kind, at: performance.now() } : null;
+      if (!p) return toHost('HIDE_SKIP_PROMPT', {});
+      log('bouton_montre', { passage: p.kind, jusque: p.stop, regle: p.why });
+      return toHost('SHOW_SKIP_PROMPT', { id: p.id, label: `Passer ${THE[p.kind] || 'ce passage'}` });
     },
     log: (event, detail) => log(event, detail, event === 'saut_rate' ? 'erreur' : event === 'saut_retente' ? 'alerte' : 'noter')
   });
@@ -268,7 +280,7 @@
   function nextEpisode(reason) {
     if (leaving || preloading) return;
     leaving = true;
-    sendSeen();
+    viewing.stop();
     log('suite_demandee', { raison: reason });
     toHost('REQUEST_NEXT_EPISODE', { reason, at: video?.currentTime });
   }
@@ -313,22 +325,29 @@
     toHost('TRIGGER_PRELOAD_NEXT', {});
   }
 
-  // Ce qu'il regarde vraiment, envoyé toutes les 15 s et quand il s'arrête : on ne saute une répétition que s'il a vu l'original
-  let seen = [];
-  let seenSent = 0;
-  function noteSeen(from, to) {
-    const last = seen.at(-1);
-    if (last && from - last[1] < 1) last[1] = to;
-    else seen.push([from, to]);
-    if (performance.now() - seenSent > 15000) sendSeen();
-  }
-  function sendSeen() {
-    seenSent = performance.now();
+  // Ce qu'il regarde vraiment, morceau par morceau : au journal pour lui (tools/vu.mjs), au service worker pour savoir s'il a
+  // vu l'original d'une répétition, et à la page, qui passe à l'épisode suivant sans attendre. Onglet caché : pas vu.
+  const viewing = globalThis.asViewing.createViewing(({ from, to, rate, visible, muted }) => {
     const d = state.descriptor;
-    if (!seen.length || !d?.listenKey) return;
-    toHost('WATCHED', { listenKey: d.listenKey, episode: d.episode, ranges: seen.map(([a, b]) => [Math.round(a), Math.round(b)]).filter(([a, b]) => b > a) });
-    seen = [[seen.at(-1)[1], seen.at(-1)[1]]];
+    const line = lineOf({ de: from, a: to, vitesse: rate, visible, muet: muted });
+    const piece = visible && d?.listenKey ? { listenKey: d.listenKey, episode: d.episode, ranges: [[round(from), round(to)]] } : null;
+    // Après une mise à jour, l'ancien script n'a plus le droit d'écrire : il donne son dernier morceau au nouveau
+    if (life.signal.aborted) document.dispatchEvent(new CustomEvent('as-autoskip-reste', { detail: JSON.stringify({ line, piece }) }));
+    else keepPiece({ line, piece });
+  });
+  function keepPiece({ line, piece }) {
+    globalThis.journal?.noter('vu', line);
+    if (!piece) return;
+    toHost('WATCHED', piece);
+    try { chrome.runtime.sendMessage({ type: 'AS_WATCHED', ...piece }).catch(() => {}); } catch {}
   }
+  const how = () => ({ rate: video.playbackRate || 1, visible: !document.hidden, muted: video.muted || video.volume === 0 });
+  const howChanged = () => { if (video && !preloading && !video.paused && !video.seeking) viewing.tick(video.currentTime, how()); };
+  listen(document, 'visibilitychange', howChanged);
+  listen(window, 'pagehide', () => {
+    viewing.stop();
+    globalThis.journal?.vider?.();
+  });
 
   let slow = 0;
   let aimed = null;
@@ -345,10 +364,8 @@
       if (!skipper.pending) return;
     }
     if (!video.seeking) {
-      if (previousTick !== null && t > previousTick && t - previousTick < 1.5) {
-        progress += t - previousTick;
-        noteSeen(previousTick, t);
-      }
+      if (previousTick !== null && t > previousTick && t - previousTick < 1.5) progress += t - previousTick;
+      if (!video.paused) viewing.tick(t, how());
       previousTick = t;
       steady = t;
     }
@@ -367,7 +384,7 @@
   function newEpisode(index) {
     if (index === null || index === episodeIndex) return;
     const first = episodeIndex === null;
-    seen = [];
+    viewing.stop();
     episodeIndex = index;
     if (first) return;
     startOver();
@@ -550,6 +567,7 @@
     listen(v, 'timeupdate', () => (preloading ? drivePreload() : tick()));
     listen(v, 'seeking', () => {
       if (preloading) return drivePreload();
+      viewing.stop();
       const to = v.currentTime;
       if (!broken && v.readyState) spot = to;
       if (own && Math.abs(to - own.to) < 2 && performance.now() < own.until) return;
@@ -583,9 +601,9 @@
     for (const type of ['pause', 'waiting', 'stalled', 'emptied']) listen(v, type, stopped);
     listen(v, 'pause', () => {
       if (preloading) return;
+      viewing.stop(v.currentTime);
       log('pause');
       // Un lecteur qui lâche se met aussi en pause : ce n'est pas lui
-      sendSeen();
       later(() => { if (v.paused && !broken) wantsPlay = false; }, 400);
     });
     listen(v, 'play', () => {
@@ -602,7 +620,9 @@
     listen(v, 'ended', () => {
       if (!preloading && state.settings?.enabled && canAdvance()) nextEpisode('fin');
     });
+    listen(v, 'ratechange', howChanged);
     listen(v, 'volumechange', () => {
+      howChanged();
       if (preloading || settingVolume || siteIntro || quiet) return;
       toHost('VOLUME_CHANGED', { volume: Math.round(v.volume * 1000) / 1000, muted: Boolean(v.muted) });
     });
@@ -826,7 +846,8 @@
         video?.play().catch(playQuietly);
       }
       if (video) {
-        const seen = () => log('suite_affichee', { ms: Math.round(performance.now() - asked), prete: warm.ready });
+        const hidden = skipper.passages.filter((x) => x.stop <= start + 0.5);
+        const seen = () => log('suite_affichee', { ms: Math.round(performance.now() - asked), prete: warm.ready, depart: start, passages: hidden.map((x) => x.kind), regles: hidden.map((x) => x.why) });
         video.requestVideoFrameCallback ? video.requestVideoFrameCallback(seen) : listen(video, 'playing', seen, { once: true });
       }
       toMain('HIDE_CONTROLS', {});
@@ -841,7 +862,8 @@
     },
     MANUAL_SKIP(p) {
       const asked = skipper.passages.find((x) => x.id === p?.id);
-      log('bouton_passer', { passage: asked?.kind });
+      shown = null;
+      log('bouton_passer', { passage: asked?.kind, jusque: asked?.stop });
       if (asked?.kind === 'ending' && !asked.scene && canAdvance()) nextEpisode('bouton');
       else if (asked && video) skipper.skipNow(asked.id, video.currentTime);
     },
@@ -863,6 +885,7 @@
       e.stopPropagation();
       if (!e.repeat) toHost('REQUEST_HOST_FULLSCREEN', { toggle: true });
     } else if (k === 'u') toHost('REQUEST_UNDO_KEY', {});
+    else if (k === 's') toHost('SKIP_KEY', {});
   }, { capture: true });
 
   mo = new MutationObserver(() => {

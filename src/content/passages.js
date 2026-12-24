@@ -82,21 +82,26 @@
     const recapMode = (seg, kind) => ((seg.proven && !wrong.has(kind)) || settings.skipRecap === 'off' ? settings.skipRecap : 'button');
     // Morceaux prouvés, même image et même son, dont il a vraiment regardé l'original : eux seuls sont sautés d'office
     const repeats = (kind) => (wrong.has(kind) ? [] : (ts.repeats || []).filter((r) => r.kind === kind && r.seen));
-    const addRepeats = (kind) => repeats(kind).forEach((r) => add(kind, r.start, r.end, settings.skipRecap, { lead: 0 }));
+    // why : la règle qui a décidé et ses preuves, pour le journal
+    const why = (seg, kind) => [seg.official ? `musique ${seg.official}` : seg.source || 'base', seg.confidence, doubts[kind]].filter(Boolean).join(', ');
+    const unproven = (kind) => (ts.repeats?.some((r) => r.kind === kind && !r.seen) ? 'original pas vu' : wrong.has(kind) ? 'défait par lui' : 'pas prouvé');
+    const addRepeats = (kind) => repeats(kind).forEach((r) => add(kind, r.start, r.end, settings.skipRecap, {
+      lead: 0, why: `répété de l'épisode ${r.from.ep} à ${r.from.at} s, prouvé par ${r.proof || 'image et son'}`
+    }));
     for (const kind of REPEATS) addRepeats(kind);
     const bare = (kind) => !repeats(kind).length;
-    if (ts.recap && bare('recap')) add('recap', ts.recap.start, ts.recap.mergesIntoOp && opening ? opening.start : ts.recap.end, recapMode(ts.recap, 'recap'));
-    if (opening) add('opening', opening.start, opening.end, modeOf('opening', settings.skipOpening), { doubt: doubts.opening, exact: Boolean(opening.official) });
-    if (ts.postOpRecap && bare('post-op-recap')) add('post-op-recap', ts.postOpRecap.start, ts.postOpRecap.end, recapMode(ts.postOpRecap, 'post-op-recap'));
+    if (ts.recap && bare('recap')) add('recap', ts.recap.start, ts.recap.mergesIntoOp && opening ? opening.start : ts.recap.end, recapMode(ts.recap, 'recap'), { why: unproven('recap') });
+    if (opening) add('opening', opening.start, opening.end, modeOf('opening', settings.skipOpening), { doubt: doubts.opening, exact: Boolean(opening.official), why: why(opening, 'opening') });
+    if (ts.postOpRecap && bare('post-op-recap')) add('post-op-recap', ts.postOpRecap.start, ts.postOpRecap.end, recapMode(ts.postOpRecap, 'post-op-recap'), { why: unproven('post-op-recap') });
     for (const m of ts.intermissions || []) {
       // Bords connus à l'image près, mais dans une autre copie de l'épisode, parfois décalée d'une image : on part deux
       // images avant le carton et on arrive une image après
-      add('intermission', m.start, m.end + (m.sharp ? 0.04 : 0), wrong.has('intermission') && settings.skipIntermission === 'auto' ? 'button' : settings.skipIntermission, { exact: m.source === 'audio', lead: m.sharp ? 0.1 : LEAD });
-      if (m.recapEnd && bare('replay')) add('replay', m.end, m.recapEnd, recapMode(m, 'replay'));
+      add('intermission', m.start, m.end + (m.sharp ? 0.04 : 0), wrong.has('intermission') && settings.skipIntermission === 'auto' ? 'button' : settings.skipIntermission, { exact: m.source === 'audio', lead: m.sharp ? 0.1 : LEAD, why: why(m, 'intermission') });
+      if (m.recapEnd && bare('replay')) add('replay', m.end, m.recapEnd, recapMode(m, 'replay'), { why: unproven('replay') });
     }
-    if (ending) add('ending', ending.start, ending.end, modeOf('ending', settings.skipEnding), { scene, doubt: doubts.ending, exact: Boolean(ending.official) });
+    if (ending) add('ending', ending.start, ending.end, modeOf('ending', settings.skipEnding), { scene, doubt: doubts.ending, exact: Boolean(ending.official), why: why(ending, 'ending') });
     // Aperçu seulement estimé (série connue, 30 s avant la fin) : il n'y en a pas au dernier épisode
-    if (ts.preview && (!ts.preview.estimated || ear?.hasNext)) add('preview', ts.preview.start, ts.duration || ts.preview.end, settings.skipEnding);
+    if (ts.preview && (!ts.preview.estimated || ear?.hasNext)) add('preview', ts.preview.start, ts.duration || ts.preview.end, settings.skipEnding, { why: ts.preview.estimated ? 'estimé' : why(ts.preview, 'preview') });
     out.sort((a, b) => a.start - b.start);
     out.forEach((p, i) => {
       const next = out[i + 1];
@@ -239,7 +244,7 @@
       if (to - t < REST && by === 'auto') return false;
       pending = { list, to, from: t, by, tries: 1, since: clock(), asked: clock() };
       prompt(null);
-      hooks.log('saut_demande', { passages: list.map((p) => p.kind), de: t, vers: to, par: by });
+      hooks.log('saut_demande', { passages: list.map((p) => p.kind), de: t, vers: to, par: by, regles: list.map((p) => p.why) });
       hooks.seek(to, 1);
       return true;
     }
@@ -318,7 +323,7 @@
         const s = stateOf(here);
         if (s.phase === 'blocked') {
           s.watched += dt;
-          return undefined;
+          return here.mode === 'button' ? prompt(here) : undefined;
         }
         if (here.kind === 'ending' || here.kind === 'preview') {
           if (!settled) return undefined;
@@ -354,7 +359,8 @@
         }
         hooks.log('geste', { de: from, vers: to, ne_saute_plus: blocked.map((p) => p.kind) });
         if (undone.length) hooks.wrong?.(undone);
-        prompt(null);
+        // Il avance par petits bonds dans un résumé : c'est là que le bouton sert
+        prompt(passages.find((p) => p.mode === 'button' && to >= p.start && to < p.stop - 0.3) || null);
       },
 
       // Bouton « Passer » ou annulation depuis la bannière

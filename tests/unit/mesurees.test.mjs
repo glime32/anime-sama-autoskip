@@ -49,6 +49,18 @@ test('saisons livrées : aucun résumé sauté d office tant que l original n a 
   }
 });
 
+test('3x23 et 3x25 : résumé d avant l opening sauté d office en entier, une fois l original vu', () => {
+  for (const [n, fin] of [[23, 42.5], [25, 35]]) {
+    const m = lire('36456.json').episodes[n];
+    const ts = decide({ found: m.found, base: { intermissions: [], meta: {} }, duration: m.duration });
+    for (const r of ts.repeats) r.seen = true;
+    const l = globalThis.asPassages.buildPassages(ts, REGLAGES).filter((p) => p.kind === 'recap' && p.mode === 'auto');
+    assert.equal(l[0].start, 0, `3x${n}`);
+    assert.ok(Math.abs(l.at(-1).end - fin) < 0.6, `3x${n} : ${JSON.stringify(l)}`);
+    l.slice(1).forEach((p, i) => assert.ok(p.start - l[i].end <= 0.6, `3x${n} : trou à ${l[i].end}`));
+  }
+});
+
 test('6x25, 8x09 et 8x10 : ending sur une scène, proposé et jamais sauté d office', () => {
   for (const [f, n] of [['49918.json', 25], ['60098.json', 9], ['60098.json', 10]]) {
     const m = lire(f).episodes[n];
