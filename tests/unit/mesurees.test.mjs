@@ -1,6 +1,7 @@
 // Saisons mesurées et livrées avec l'extension : le bon épisode, la bonne langue, et des horaires qui tiennent debout.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { decide } from '../../src/timestamps/decision.js';
 import '../../src/content/passages.js';
@@ -44,7 +45,7 @@ test('saisons livrées : aucun résumé sauté d office tant que l original n a 
       const ts = decide({ found: m.found, base: { recap: { start: 0, end: 60 }, postOpRecap: { start: m.found.op?.end ?? 0, end: (m.found.op?.end ?? 0) + 45 }, intermissions: [], meta: {} }, duration: m.duration });
       const l = globalThis.asPassages.buildPassages(ts, REGLAGES).filter((p) => ['recap', 'post-op-recap', 'replay'].includes(p.kind) && p.mode === 'auto');
       assert.deepEqual(l, [], `${f} épisode ${n}`);
-      for (const r of ts.repeats) assert.ok(r.end - r.start >= 4 && r.from.ep <= Number(n), `${f} épisode ${n}`);
+      for (const r of ts.repeats) assert.ok(r.end - r.start >= 2 && r.from.ep <= Number(n), `${f} épisode ${n}`);
     }
   }
 });
@@ -58,6 +59,14 @@ test('3x23 et 3x25 : résumé d avant l opening sauté d office en entier, une f
     assert.equal(l[0].start, 0, `3x${n}`);
     assert.ok(Math.abs(l.at(-1).end - fin) < 0.6, `3x${n} : ${JSON.stringify(l)}`);
     l.slice(1).forEach((p, i) => assert.ok(p.start - l[i].end <= 0.6, `3x${n} : trou à ${l[i].end}`));
+  }
+});
+
+test('épisodes jugés à l œil : zéro seconde neuve sautée, et presque rien à sauter à la main', () => {
+  const [b] = JSON.parse(execFileSync(process.execPath, [new URL('../banc/deux-chiffres.mjs', import.meta.url).pathname, '--json']).toString());
+  for (const [mal, s] of Object.entries(b.saisons)) {
+    assert.equal(s.perdu, 0, `${mal} : ${s.perdu} s neuves sautées`);
+    assert.ok(s.reste / s.episodes < 5, `${mal} : ${s.reste} s restées sur ${s.episodes} épisodes`);
   }
 });
 

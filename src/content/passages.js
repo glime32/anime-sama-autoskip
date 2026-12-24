@@ -91,15 +91,22 @@
       lead: 0, why: `répété de l'épisode ${r.from.ep} à ${r.from.at} s, prouvé par ${r.proof || 'image et son'}`
     }));
     for (const kind of REPEATS) addRepeats(kind);
-    const bare = (kind) => !repeats(kind).length;
-    if (ts.recap && bare('recap')) add('recap', ts.recap.start, ts.recap.mergesIntoOp && opening ? opening.start : ts.recap.end, recapMode(ts.recap, 'recap'), { why: unproven('recap') });
+    // Le reste d'un résumé : pas prouvé, donc montré, avec un bouton qui mène d'un coup à la fin du résumé entier
+    const addRest = (kind, seg, start, end) => {
+      let from = start;
+      for (const r of [...repeats(kind), { start: end, end }]) {
+        add(kind, from, Math.min(r.start, end), recapMode(seg, kind), { goal: end, why: unproven(kind) });
+        from = Math.max(from, r.end);
+      }
+    };
+    if (ts.recap) addRest('recap', ts.recap, ts.recap.start, ts.recap.mergesIntoOp && opening ? opening.start : ts.recap.end);
     if (opening) add('opening', opening.start, opening.end, modeOf('opening', settings.skipOpening), { doubt: doubts.opening, exact: Boolean(opening.official), why: why(opening, 'opening') });
-    if (ts.postOpRecap && bare('post-op-recap')) add('post-op-recap', ts.postOpRecap.start, ts.postOpRecap.end, recapMode(ts.postOpRecap, 'post-op-recap'), { why: unproven('post-op-recap') });
+    if (ts.postOpRecap) addRest('post-op-recap', ts.postOpRecap, ts.postOpRecap.start, ts.postOpRecap.end);
     for (const m of ts.intermissions || []) {
       // Bords connus à l'image près, mais dans une autre copie de l'épisode, parfois décalée d'une image : on part deux
       // images avant le carton et on arrive une image après
       add('intermission', m.start, m.end + (m.sharp ? 0.04 : 0), wrong.has('intermission') && settings.skipIntermission === 'auto' ? 'button' : settings.skipIntermission, { exact: m.source === 'audio', lead: m.sharp ? 0.1 : LEAD, why: why(m, 'intermission') });
-      if (m.recapEnd && bare('replay')) add('replay', m.end, m.recapEnd, recapMode(m, 'replay'), { why: unproven('replay') });
+      if (m.recapEnd) addRest('replay', m, m.end, m.recapEnd);
     }
     if (ending) add('ending', ending.start, ending.end, modeOf('ending', settings.skipEnding), { scene, doubt: doubts.ending, exact: Boolean(ending.official), why: why(ending, 'ending') });
     // Aperçu seulement estimé (série connue, 30 s avant la fin) : il n'y en a pas au dernier épisode
@@ -229,9 +236,9 @@
     };
 
     // Le passage où l'on est, et ceux qui le suivent sans trou, en un seul saut
-    function group(first) {
+    function group(first, by) {
       const list = [first];
-      let to = first.stop;
+      let to = by === 'bouton' && first.goal ? first.goal : first.stop;
       if (first.kind === 'ending') return { list, to };
       for (const p of passages) {
         if (p.start <= first.start || p === first || p.kind === 'ending' || p.kind === 'preview') continue;
@@ -243,7 +250,7 @@
     }
 
     function jump(first, t, by = 'auto') {
-      const { list, to } = group(first);
+      const { list, to } = group(first, by);
       if (to - t < REST && by === 'auto') return false;
       pending = { list, to, from: t, by, tries: 1, since: clock(), asked: clock() };
       prompt(null);

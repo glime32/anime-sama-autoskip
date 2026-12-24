@@ -73,6 +73,18 @@ test('3x19 : la répétition d une scène qu il n a pas vue (panne au 3x18) n es
   assert.deepEqual(seance(ts).lire(200).faits, [[20, 110]]);
 });
 
+test('résumé en partie prouvé : le prouvé est sauté, le reste montré avec un bouton jusqu à la fin de tout', () => {
+  const ts = () => mesure({ recap: { start: 0, end: 60, mergesIntoOp: true }, opening: { start: 60, end: 150 }, repeats: [repete('recap', 20, 35)] });
+  const s = seance(ts()).lire(10);
+  assert.equal(s.affiche, 'recap');
+  assert.equal(s.lire(40).affiche, 'recap');
+  assert.deepEqual(s.faits, [[20, 35]]);
+  assert.deepEqual(s.lire(200).faits, [[20, 35], [60, 150]]);
+  const b = seance(ts()).lire(10);
+  b.skipper.skipNow(b.skipper.passages[0].id, b.t);
+  assert.deepEqual(b.lire(200).faits, [[10, 150]]);
+});
+
 const ENTIER = () => mesure({ recap: { start: 0, end: 30 }, opening: { start: 30, end: 120 }, ending: { start: 1310, end: 1400 }, preview: { start: 1400, end: 1430 } });
 
 test('flèche droite jusque dans un passage : le reste est sauté, plus besoin de continuer à la main', () => {

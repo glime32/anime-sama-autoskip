@@ -11,15 +11,21 @@ const D = 144;
 const AVANT = 4;
 const REGLE = {
   image: 0.975,   // ressemblance d'une image déjà passée
+  proche: 0.8,    // la même scène, prise un quart de seconde à côté
   encre: 45,      // pixels de lettres en dessous desquels personne ne parle
   mots: 0.3,      // part des lettres qui peut manquer dans l'original (coupe de ligne, fondu)
+  dite: 0.15,     // pareil, pour une phrase cherchée partout : parmi mille phrases, une ressemble toujours un peu
   son: 0.3,       // part de bits différents sur 2 s
-  trou: 1,        // demi-secondes ratées tolérées entre deux sûres du même original
-  court: 4        // secondes en dessous desquelles un morceau ne compte pas
+  trou: 2,        // demi-secondes ratées tolérées entre deux sûres : trop court pour une phrase
+  trouSuivi: 24,  // demi-secondes au plus pour un trou vérifié au décalage de ses bords
+  lancee: 7,      // demi-secondes au plus entre deux repères parlés d'une même lecture
+  court: 5,       // secondes en dessous desquelles un morceau ne vaut pas un saut
+  suite: 15       // secondes au plus entre l'opening et un résumé, ou entre deux de ses morceaux
 };
 
 const garde = new Map();
-export function charger(dossier, n) {
+// fin : début de l'aperçu « prochain épisode ». Toujours sauté, donc jamais vu : ce n'est pas un original.
+export function charger(dossier, n, fin = Infinity) {
   const cle = `${dossier}/${n}`;
   if (garde.has(cle)) return garde.get(cle);
   if (!fs.existsSync(`${cle}.json`)) return null;
@@ -28,7 +34,7 @@ export function charger(dossier, n) {
   const b = fs.readFileSync(`${cle}.mots`);
   const s = fs.readFileSync(`${cle}.son`);
   const encre = new Uint16Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length));
-  const vues = Array.from({ length: Math.floor(im.length / D) }, (_, i) => {
+  const vues = Array.from({ length: Math.min(Math.floor(im.length / D), Math.floor(fin * 2)) }, (_, i) => {
     const v = Float32Array.from(im.subarray(i * D, (i + 1) * D));
     const m = v.reduce((x, y) => x + y, 0) / D;
     const d = Math.sqrt(v.reduce((x, y) => x + (y - m) ** 2, 0));
@@ -54,6 +60,45 @@ export function absentes(ici, la) {
   return n / ici.length;
 }
 
+// À quel point les sous-titres diffèrent, à quelques demi-secondes près. Dans les deux sens : un mot court se cache facilement
+// dans une longue phrase.
+function motsAutres(ici, o, g, large) {
+  let mieux = 1;
+  for (let d = -large; d <= large; d++) {
+    const la = o.lettres(g + d);
+    if (!ici.length && !la.length) return 0;
+    if (Math.min(la.length, ici.length) < 0.6 * Math.max(la.length, ici.length)) continue;
+    mieux = Math.min(mieux, Math.max(absentes(ici, la), absentes(la, ici)));
+  }
+  return mieux;
+}
+
+// Toutes les phrases d'un épisode, une fois chacune
+function phrases(o) {
+  if (o.phrases) return o.phrases;
+  o.phrases = [];
+  let derniere = new Uint16Array(0);
+  for (let f = 0; f < o.vues.length; f++) {
+    const l = o.lettres(f);
+    if (l.length < REGLE.encre) continue;
+    if (derniere.length && absentes(l, derniere) <= 0.2 && absentes(derniere, l) <= 0.2) continue;
+    o.phrases.push(l);
+    derniere = l;
+  }
+  return o.phrases;
+}
+// Un résumé remonte souvent les phrases d'avant sur d'autres images : il suffit qu'elles aient été dites
+export function dejaDite(ici, sources) {
+  let mieux = 1;
+  for (const o of sources) for (const la of phrases(o)) {
+    if (Math.min(la.length, ici.length) < 0.6 * Math.max(la.length, ici.length)) continue;
+    const a = absentes(ici, la);
+    if (a < mieux) mieux = Math.min(mieux, Math.max(a, absentes(la, ici)));
+    if (mieux < 0.1) return mieux;
+  }
+  return mieux;
+}
+
 function ecartSon(a, i, b, j) {
   const long = Math.round(2 * FP_FPS);
   let mieux = 0.5;
@@ -74,29 +119,46 @@ function ecartSon(a, i, b, j) {
 // qui continue la précédente
 function chemin(ep, sources, f0, f1) {
   const K = 30;
-  const pas = [];
+  const surs = [];
   for (let f = f0; f < f1; f++) {
     const v = ep.vues[f];
     const l = [];
-    if (v) {
-      for (const [q, o] of sources.entries()) {
-        for (let g = 0; g < (o === ep ? f - 6 : o.vues.length); g++) {
-          const w = o.vues[g];
-          if (!w) continue;
-          const s = pareil(v, w);
-          if (s >= REGLE.image) l.push({ q, g, s });
-        }
+    if (v) for (const [q, o] of sources.entries()) {
+      for (let g = 0; g < (o === ep ? f - 6 : o.vues.length); g++) {
+        const w = o.vues[g];
+        if (!w) continue;
+        const s = pareil(v, w);
+        if (s >= REGLE.image) l.push({ q, g, s });
       }
-      l.sort((x, y) => y.s - x.s);
-      l.length = Math.min(l.length, K);
     }
+    l.sort((x, y) => y.s - x.s);
+    l.length = Math.min(l.length, K);
+    surs.push(l);
+  }
+  const pas = [];
+  for (let f = f0; f < f1; f++) {
+    const v = ep.vues[f];
+    const l = surs[f - f0].map((c) => ({ ...c }));
     const avant = pas.at(-1);
-    // Rester sur la lancée d'avant, même si une autre image ressemble un peu plus
-    if (v && avant) for (const c of avant) if (c.g >= 0 && !l.some((x) => x.q === c.q && x.g === c.g + 1)) {
-      const w = sources[c.q].vues[c.g + 1];
-      const s = w ? pareil(v, w) : 0;
-      if (s >= REGLE.image) l.push({ q: c.q, g: c.g + 1, s });
+    // La même scène prise un quart de seconde plus tôt ou plus tard ressemble un peu moins quand ça bouge vite : juste avant et
+    // juste après une image sûre, on se contente de proche
+    const vus = new Set(l.map((c) => `${c.q}:${c.g}`));
+    const ici = ep.lettres(f);
+    const parle = ici.length >= REGLE.encre;
+    const suivre = (c, d) => {
+      const cle = `${c.q}:${c.g + d}`;
+      const w = v && sources[c.q].vues[c.g + d];
+      if (!w || vus.has(cle)) return;
+      vus.add(cle);
+      const s = pareil(v, w);
+      if (s >= REGLE.proche || (s >= 0.5 && ici.length >= 100 && motsAutres(ici, sources[c.q], c.g + d, 1) <= REGLE.mots / 2)) l.push({ q: c.q, g: c.g + d, s });
+    };
+    for (let d = 1; d <= 6; d++) {
+      for (const c of surs[f - f0 - d] || []) suivre(c, d);
+      for (const c of surs[f - f0 + d] || []) suivre(c, -d);
     }
+    // Entre deux originaux qui se ressemblent, celui où l'on dit la même chose
+    if (parle) for (const c of l) if (motsAutres(ici, sources[c.q], c.g, 1) <= REGLE.mots) c.s += 0.4;
     l.push({ q: 0, g: -1, s: 0 });
     for (const c of l) {
       c.v = -Infinity;
@@ -120,23 +182,58 @@ function chemin(ep, sources, f0, f1) {
 export function juger(ep, sources, de, a) {
   const [f0, f1] = [Math.max(0, Math.round(de * 2)), Math.min(ep.vues.length, Math.round(a * 2))];
   if (f1 - f0 < 2) return [];
-  return chemin(ep, sources, f0, f1).map((c, k) => {
+  let cherchee = null;
+  const cases = chemin(ep, sources, f0, f1).map((c, k) => {
     const f = f0 + k;
-    const r = { t: f / 2, image: c.g >= 0, ep: c.g >= 0 ? sources[c.q].n : null, at: c.g / 2, preuve: null };
+    const ici = ep.lettres(f);
+    const r = { t: f / 2, image: c.g >= 0, ep: c.g >= 0 ? sources[c.q].n : null, at: c.g / 2, encre: ici.length, mots: 1, son: 0.5, preuve: null };
     if (!r.image) return r;
     const o = sources[c.q];
-    const ici = ep.lettres(f);
-    r.encre = ici.length;
-    // Dans les deux sens : un mot court se cache facilement dans une longue phrase
-    r.mots = Math.min(...[-3, -2, -1, 0, 1, 2, 3].map((d) => { const la = o.lettres(c.g + d); return Math.max(absentes(ici, la), absentes(la, ici)); }));
+    r.mots = motsAutres(ici, o, c.g, 3);
+    if (ici.length >= REGLE.encre && r.mots > REGLE.mots) {
+      // La même phrase reste plusieurs images à l'écran : on ne la cherche qu'une fois
+      if (!cherchee || Math.max(absentes(ici, cherchee.l), absentes(cherchee.l, ici)) > 0.15) cherchee = { l: ici, mots: dejaDite(ici, sources) };
+      if (cherchee.mots <= REGLE.dite) r.mots = cherchee.mots;
+    }
     r.son = ecartSon(ep, Math.round((f / 2 - 0.75) * FP_FPS), o, Math.round((c.g / 2 - 0.75) * FP_FPS));
-    r.preuve = r.son <= REGLE.son ? 'son' : ici.length < REGLE.encre ? 'personne ne parle' : r.mots <= REGLE.mots ? 'sous-titres' : null;
+    // Une image seulement proche ne prouve rien seule : il lui faut les mots ou le son
+    r.preuve = r.son <= REGLE.son ? 'son' : ici.length < REGLE.encre ? (c.s >= REGLE.image ? 'personne ne parle' : null) : r.mots <= REGLE.mots ? 'sous-titres' : null;
     return r;
   });
+  // Même décalage avant et après un trou : l'original a sans doute continué. On le vérifie image par image, à ce décalage-là.
+  // D'abord entre deux instants sûrs, puis entre deux instants où l'on parle : une image arrêtée, muette, trompe facilement.
+  const parlee = (c) => c.preuve === 'son' || c.preuve === 'sous-titres';
+  for (const sur of [(c) => c.preuve, parlee]) for (let i = 0; i < cases.length; i++) {
+    if (!sur(cases[i])) continue;
+    let j = i + 1;
+    while (j < cases.length && !sur(cases[j])) j++;
+    const [x, y] = [cases[i], cases[j]];
+    if (!y || j === i + 1 || j - i > REGLE.trouSuivi || x.ep !== y.ep || Math.abs(x.at - x.t - (y.at - y.t)) > 0.5) continue;
+    const o = sources.find((s) => s.n === x.ep);
+    for (let k = i + 1; k < j; k++) {
+      const c = cases[k];
+      const g = Math.round((x.at - x.t + c.t) * 2);
+      const v = ep.vues[f0 + k];
+      const ressemble = Math.max(...[-1, 0, 1].map((d) => { const w = o.vues[g + d]; return v && w ? pareil(v, w) : !v && !w ? 1 : 0; }));
+      const parle = c.encre >= REGLE.encre;
+      if (parle ? motsAutres(ep.lettres(f0 + k), o, g, 3) <= REGLE.mots : ressemble >= 0.5) Object.assign(c, { image: true, ep: o.n, at: g / 2, preuve: 'suite' });
+    }
+  }
+  return cases;
 }
 
 export function morceaux(cases) {
   const ok = cases.map((c) => Boolean(c.preuve));
+  // Deux instants prouvés par ce qu'on y dit, dans le même original et au même décalage : entre les deux, la même lecture
+  // continue. Un silence ne sert pas de repère : une phrase neuve peut tenir entre deux silences.
+  let repere = -1;
+  for (let i = 0; i < cases.length; i++) {
+    const c = cases[i];
+    if (c.preuve !== 'son' && c.preuve !== 'sous-titres') continue;
+    const r = cases[repere];
+    if (r && i - repere <= REGLE.lancee && r.ep === c.ep && Math.abs(r.at - r.t - (c.at - c.t)) <= 0.5) ok.fill(true, repere, i);
+    repere = i;
+  }
   for (let i = 1; i < ok.length; i++) {
     if (ok[i] || !ok[i - 1]) continue;
     let j = i;
@@ -149,10 +246,13 @@ export function morceaux(cases) {
     let j = i;
     while (ok[j + 1]) j++;
     // Une plage par original : c'est là qu'on vérifie s'il l'a vu
-    if ((j - i + 1) / 2 >= REGLE.court) {
+    // Que du silence d'un bout à l'autre : rien ne dit que c'est un résumé
+    if ((j - i + 1) / 2 >= REGLE.court && cases.slice(i, j + 1).some((c) => c.preuve === 'son' || c.preuve === 'sous-titres')) {
       for (let k = i; k <= j;) {
         let m = k;
-        while (m < j && (!cases[m + 1].image || (cases[m + 1].ep === cases[k].ep && Math.abs(cases[m + 1].at - cases[m + 1].t - (cases[k].at - cases[k].t)) <= 4))) m++;
+        const suit = (c) => !c.image || (c.ep === cases[k].ep && Math.abs(c.at - c.t - (cases[k].at - cases[k].t)) <= 4);
+        // Un plan de moins de 3 s venu d'ailleurs ne coupe pas la plage : le lecteur ne prend pas de si petits morceaux
+        while (m < j && (suit(cases[m + 1]) || m + 1 - k < 6 || j - m < 6)) m++;
         const c = cases.slice(k, m + 1).find((x) => x.image) || cases[k];
         const preuves = [...new Set(cases.slice(k, m + 1).map((x) => x.preuve).filter(Boolean))];
         l.push({ start: cases[k].t, end: cases[m].t + 0.5, from: { ep: c.ep, at: Math.round((c.at - (c.t - cases[k].t)) * 10) / 10 }, proof: `image et ${preuves.join(', ')}` });
@@ -164,16 +264,20 @@ export function morceaux(cases) {
   return l;
 }
 
-export function episodeEntier(dossier, n, found, { fin = 240 } = {}) {
-  const ep = charger(dossier, n);
+export function episodeEntier(dossier, n, saison, { fin = 240 } = {}) {
+  const lire = (k) => charger(dossier, k, saison[k]?.found.preview?.start);
+  const { found } = saison[n];
+  const ep = lire(n);
   if (!ep) return null;
-  const avant = Array.from({ length: AVANT }, (_, k) => charger(dossier, n - 1 - k)).filter(Boolean);
+  const avant = Array.from({ length: AVANT }, (_, k) => lire(n - 1 - k)).filter(Boolean);
   const op = found?.op && found.op.start < 420 ? found.op : null;
   const start = avant.length ? juger(ep, avant, 0, op ? op.start : fin) : [];
   const afterOp = op && avant.length ? juger(ep, avant, op.end, op.end + fin) : [];
   const oeil = found?.eyecatch;
-  const replay = oeil ? juger(ep, [ep], oeil.end, oeil.end + 40).map((c) => (c.at < oeil.start - 60 ? { ...c, image: false, preuve: null } : c)) : [];
-  return { cases: { start, afterOp, replay }, repeats: { start: morceaux(start), afterOp: morceaux(afterOp), replay: morceaux(replay) } };
+  const replay = oeil ? juger(ep, [ep], oeil.end, oeil.end + 40).map((c) => (c.at < oeil.start - 60 || c.at >= oeil.start ? { ...c, image: false, preuve: null } : c)) : [];
+  // Un résumé suit l'opening ou l'eyecatch de près ; plus loin dans l'histoire, une image déjà vue est un souvenir
+  const deSuite = (l, bord) => { const out = []; let fin_ = bord; for (const m of l) { if (m.start - fin_ > REGLE.suite) break; out.push(m); fin_ = m.end; } return out; };
+  return { cases: { start, afterOp, replay }, repeats: { start: morceaux(start), afterOp: op ? deSuite(morceaux(afterOp), op.end) : [], replay: oeil ? deSuite(morceaux(replay), oeil.end) : [] } };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -187,7 +291,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const mn = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
   const tout = {};
   for (let n = de; n <= a; n++) {
-    const r = saison[n] && episodeEntier(dossier, n, saison[n].found);
+    const r = saison[n] && episodeEntier(dossier, n, saison);
     if (!r) continue;
     tout[n] = Object.fromEntries(Object.entries(r.repeats).filter(([, l]) => l.length));
     console.log(`e${n} : ${Object.entries(tout[n]).map(([z, l]) => `${z} ${l.map((x) => `${mn(x.start)}→${mn(x.end)} (${x.from.ep}, ${mn(x.from.at)}, ${x.proof.slice(9)})`).join(' ; ')}`).join(' | ') || 'rien'}`);

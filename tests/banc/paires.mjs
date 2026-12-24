@@ -8,7 +8,7 @@ import { episodeEntier } from './prouver.mjs';
 
 const [dossier, donnees, n, zone, plage, sortie] = process.argv.slice(2);
 const [de, a, pas = 2] = plage.split(':').map(Number);
-const { cases } = episodeEntier(dossier, Number(n), JSON.parse(fs.readFileSync(donnees, 'utf8')).episodes[n].found);
+const { cases } = episodeEntier(dossier, Number(n), JSON.parse(fs.readFileSync(donnees, 'utf8')).episodes);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'paires-'));
 const mn = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 const images = [];

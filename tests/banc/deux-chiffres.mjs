@@ -38,9 +38,11 @@ for (const d of dossiers) {
     // Les horaires des passages sûrs viennent de la version d'ici : seule la décision change
     const mesures = JSON.parse(fs.readFileSync(path.join(ici, `src/data/${mal}.json`), 'utf8')).episodes;
     const f = path.join(d, `src/data/${mal}.json`);
-    const siennes = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')).episodes : {};
+    // Saison pas encore mesurée dans cette version : sa règle, appliquée aux mesures d'ici, sans les répétitions prouvées depuis
+    const siennes = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')).episodes
+      : Object.fromEntries(Object.entries(mesures).map(([n, m]) => [n, { ...m, found: { ...m.found, repeats: undefined } }]));
     const s = { episodes: 0, reste: 0, perdu: 0, detail: {} };
-    for (const [n, { repete }] of Object.entries(episodes)) {
+    for (const [n, { repete, libre = [] }] of Object.entries(episodes)) {
       const m = mesures[n];
       const passages = [m.found.op, m.found.ed, m.found.eyecatch, m.found.preview && { start: m.found.preview.start, end: m.duration }].filter(Boolean).map((x) => [x.start, x.end]);
       const vrai = nette([...passages, ...repete]);
@@ -49,7 +51,7 @@ for (const d of dossiers) {
       const auto = buildPassages(ts, REGLAGES, { hasNext: true }).filter((p) => p.mode === 'auto');
       const { start } = landing(auto);
       const saute = nette([[0, start], ...auto.map((p) => [p.start, p.kind === 'preview' ? m.duration : p.stop])]);
-      const [reste, perdu] = [sans(vrai, saute), sans(saute, vrai)];
+      const [reste, perdu] = [sans(vrai, [...saute, ...libre]), sans(saute, [...vrai, ...libre])];
       s.episodes++;
       s.reste += total(reste);
       s.perdu += total(perdu);
