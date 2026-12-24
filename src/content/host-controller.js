@@ -24,7 +24,7 @@
     for (const el of [hudRoot, nextBannerEl, cornerFsBtn, missBtn, statusChipEl, kindEl]) el?.remove();
   });
 
-  const HOST_BRIDGE = 'AS_HOST_BRIDGE';
+  const HOST_BRIDGE = 'AS_HOST_BRIDGE_2';
   const IFRAME_CH = 'AS_IFRAME_HOST';
 
   const MSG = {
@@ -81,6 +81,7 @@
   let hudRoot = null;
   let toastEl = null;
   let promptEl = null;
+  let sdEl = null;
   let nextBannerEl = null;
   let nextBannerTimer = null;
   let cornerFsBtn = null;
@@ -199,6 +200,11 @@
       promptEl.className = 'as-pill as-prompt';
       promptEl.hidden = true;
 
+      sdEl = document.createElement('div');
+      sdEl.className = 'as-pill as-sd';
+      sdEl.hidden = true;
+
+      hudRoot.appendChild(sdEl);
       hudRoot.appendChild(promptEl);
       hudRoot.appendChild(toastEl);
       container.appendChild(hudRoot);
@@ -468,6 +474,25 @@
     if (promptEl) promptEl.hidden = true;
   }
 
+  // Il ne reste que du SD : on ne le prend jamais seul. La vidéo reste comme elle est, il choisit.
+  function offerSd(sd, text, take) {
+    ensureHud();
+    if (!sdEl) return;
+    if (nextBannerEl) nextBannerEl.hidden = true;
+    const btn = Object.assign(document.createElement('button'), { type: 'button', className: 'as-pill-btn', textContent: 'Lire en SD' });
+    btn.addEventListener('click', () => {
+      hideSd();
+      say('sd_accepte', { chez: sd.playerName });
+      take(sd.playerIndex);
+    });
+    sdEl.replaceChildren(Object.assign(document.createElement('span'), { className: 'as-pill-label', textContent: text }), btn);
+    sdEl.hidden = false;
+    say('sd_propose', { chez: sd.playerName });
+  }
+  function hideSd() {
+    if (sdEl) sdEl.hidden = true;
+  }
+
   // --- Persistent Host-Container Fullscreen ---
   // Une sortie qu'il n'a pas demandée (une pub qui ouvre une page, une boîte du navigateur) : on y retourne, une fois
   const screen = { wanted: false, since: 0, retried: false };
@@ -672,27 +697,28 @@
     u.searchParams.set('neuf', Date.now().toString(36));
     return u.href;
   }
-  async function tryRescue() {
+  async function tryRescue(pick = -1) {
     const { key, at, tries } = rescue;
     rescue.busy = true;
     const from = snapshot;
     rescueBanner();
     const resolved = await callMain('RESOLVE_EPISODE', {
       episodeIndex: from.episodeIndex, preferredHostName: tries.length < 2 ? from.playerName : playerPrefs?.preferredHost,
-      fallbackPlayerIndex: from.playerIndex, avoid: worn(tries)
+      fallbackPlayerIndex: from.playerIndex, avoid: worn(tries), keep: from.playerIndex, pick
     }, 15000);
     if (!rescue.busy || rescue.key !== key) return;
     const container = getPlayerContainer();
     if (!resolved?.ok || !resolved.url || !container) {
       rescue.busy = false;
       say('secours_epuise', { essais: tries.length, discret: rescue.quiet }, 'erreur');
-      if (!rescue.quiet) noPlayerLeft();
+      if (!rescue.quiet) noPlayerLeft(resolved?.sd);
       return;
     }
     // Une adresse un peu différente, sinon le navigateur ressort la page gardée, avec son lien mort
     const url = resolved.playerIndex === tries[0] ? fresh(resolved.url) : resolved.url;
     const pre = {
       rescue: true, episodeIndex: from.episodeIndex, playerIndex: resolved.playerIndex, playerName: resolved.playerName,
+      unsure: resolved.hd === null && pick < 0 && resolved.playerIndex !== from.playerIndex,
       episodeLabel: from.episodeLabel, url, iframe: addHiddenFrame(url, 'asRescueFrame'), frameId: null, ready: false,
       timestamps: currentTimestamps, partial: !currentTimestamps, descriptor: currentDescriptor, season: null,
       preloadTargetStart: at > 1 ? at : landing(currentTimestamps).preloadTargetStart, preloadPostOpTarget: 0
@@ -702,12 +728,13 @@
     watchHello(pre);
   }
   // Plus aucun lecteur pour cet épisode. S'il en était au générique de fin et que le suivant est prêt, on y va.
-  function noPlayerLeft() {
+  function noPlayerLeft(sd) {
     const ending = currentTimestamps?.ending;
     if (ending && rescue.at >= ending.start - 5 && preloadState?.ready) {
       say('passage_a_la_suite', { raison: 'aucun_lecteur', a: rescue.at, prete: true, plein_ecran: isHostFullscreen() });
       advanceToNextEpisode();
-    } else showNextEpisodeBanner('Aucun lecteur ne répond', 'Vérifie le Wi-Fi, puis recharge la page', 'LECTEUR EN PANNE', 15000);
+    } else if (sd) offerSd(sd, `Plus de lecteur HD, reste ${sd.playerName}`, tryRescue);
+    else showNextEpisodeBanner('Aucun lecteur ne répond', 'Vérifie le Wi-Fi, puis recharge la page', 'LECTEUR EN PANNE', 15000);
   }
   function rescueReady(pre) {
     rescue.busy = false;
@@ -772,6 +799,7 @@
       playerIndex: resolved.playerIndex,
       episodeLabel: resolved.episodeLabel,
       playerName: resolved.playerName,
+      unsure: resolved.hd === null,
       url: resolved.url,
       iframe,
       frameId: null,
@@ -816,6 +844,7 @@
   // Échange les cadres sur place : le nouveau joue tout de suite, le plein écran reste
   async function swapTo(pre, { paused = false, kicker, title, note } = {}) {
     clearTimeout(pre.timer);
+    hideSd();
     if (pre.rescue) rescuePre = null;
     else {
       preloadState = null;
@@ -899,7 +928,8 @@
     }
   }
 
-  async function advanceToNextEpisode() {
+  // pick : le lecteur SD qu'il vient d'accepter pour la suite
+  async function advanceToNextEpisode(pick = -1) {
     if (!snapshot || advanceInProgress) return;
     advanceInProgress = true;
     hideSkipPrompt();
@@ -915,6 +945,15 @@
         if (nextTries.list.length) rescue = { key: `${pre.request.pathname}:${pre.episodeIndex}`, tries: [...nextTries.list], busy: false, done: 0 };
         await swapTo(pre);
         return;
+      }
+
+      const nextSeason = !snapshot.hasNextEpisode;
+      if (pick < 0 && (!nextSeason || (settings?.autoNextSeason && snapshot.nextSeason?.url))) {
+        const only = await callMain('ONLY_SD', { episodeIndex: nextSeason ? 0 : snapshot.episodeIndex + 1, nextSeason });
+        if (only?.sd) {
+          offerSd(only.sd, `La suite n’est qu’en SD, sur ${only.sd.playerName}`, advanceToNextEpisode);
+          return;
+        }
       }
 
       // Case B: Next episode exists in current season (preloader not ready) -> disarm old iframe & advance cleanly!
@@ -939,7 +978,7 @@
 
         destroyPreloader();
         const prefHost = settings?.preservePlayer ? (playerPrefs?.preferredHost || snapshot.playerName) : null;
-        const adv = await callMain('ADVANCE_NORMAL', { preferredHostName: prefHost });
+        const adv = await callMain('ADVANCE_NORMAL', { preferredHostName: prefHost, pick });
         if (adv?.ok && adv.snapshot?.ready) {
           await onEpisodeContextChanged(adv.snapshot);
           return;
@@ -1186,6 +1225,7 @@
     destroyPreloader();
     dropRescue();
     hideSkipPrompt();
+    hideSd();
     await loadTimestampsForCurrent(null);
 
     // Re-check snapshot didn't change again while awaiting timestamps
@@ -1220,7 +1260,8 @@
     if (ev.data.dir === 'event') {
       if (ev.data.event === 'PLAYER_CHANGED' && ev.data.payload?.ready) {
         const snap = ev.data.payload;
-        if (settings?.preservePlayer && snap.playerName) {
+        // Un lecteur SD choisi à la main vaut pour cet épisode, pas pour les suivants
+        if (settings?.preservePlayer && snap.playerName && !snap.playerSd) {
           playerPrefs = (await sendRuntime({
             type: MSG.SAVE_PLAYER_PREFS,
             prefs: { preferredHost: snap.playerName }
@@ -1269,6 +1310,15 @@
         hidden.frameId = frameId;
         sendToIframe(hidden.iframe, 'INIT_CONFIG', preloadConfig(hidden));
       } else if (event === 'PRELOAD_READY') {
+        // Le site n'annonçait rien de ce lecteur : maintenant on voit son image
+        if (hidden.unsure && payload?.height) {
+          hidden.unsure = false;
+          callMain('PLAYER_SEEN', { playerName: hidden.playerName, height: payload.height });
+          if (payload.height < 720) {
+            preparationFailed(hidden, 'sd');
+            return;
+          }
+        }
         const already = hidden.ready;
         hidden.ready = true;
         if (!hidden.rescue) publishTabStatus();
@@ -1448,7 +1498,7 @@
       }
 
       case 'QUALITY_CHANGED': {
-        if (settings?.preserveQuality && payload?.height) {
+        if (settings?.preserveQuality && payload?.height >= 720) {
           const resp = await sendRuntime({
             type: MSG.SAVE_PLAYER_PREFS,
             prefs: { qualityHeight: payload.height }
@@ -1570,9 +1620,9 @@
     for (let attempt = 0; attempt < 12; attempt++) {
       const snap = await callMain('GET_SNAPSHOT');
       if (snap?.ready) {
-        if (!window.asReleve && settings.preservePlayer && playerPrefs?.preferredHost && snap.playerName !== playerPrefs.preferredHost) {
+        if (!window.asReleve && settings.preservePlayer && (snap.playerSd || (playerPrefs?.preferredHost && snap.playerName !== playerPrefs.preferredHost))) {
           const res = await callMain('APPLY_PREFERRED_PLAYER', {
-            preferredHostName: playerPrefs.preferredHost
+            preferredHostName: playerPrefs?.preferredHost
           });
           await onEpisodeContextChanged(res?.snapshot?.ready ? res.snapshot : snap);
         } else {

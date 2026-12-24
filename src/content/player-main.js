@@ -710,49 +710,41 @@
     return [];
   }
 
-  function applyQualityHeight(targetHeight) {
-    if (!targetHeight || !Number.isFinite(targetHeight)) return false;
+  // Sa hauteur à lui, ou 0. Un lecteur commence souvent par sa version SD (Uqload : 360 pendant 6 s) : s'il a mieux, on le
+  // lui demande tout de suite. Une fois par vidéo : après, le menu du lecteur est à lui.
+  let wantedHeight = null;
+  let settled = '';
+  let settledAt = -Infinity;
+  function settleQuality() {
+    const levels = getQualityLevels().filter((l) => l.height > 0);
+    const key = `${wantedHeight}:${levels.map((l) => l.height)}`;
+    if (wantedHeight === null || !levels.length || key === settled) return;
+    const fine = levels.filter((l) => l.height >= 720);
+    const from = fine.length ? fine : levels;
+    const target = wantedHeight || (fine.length && fine.length < levels.length ? Infinity : 0);
+    settled = key;
+    if (!target) return;
+    const { index } = target === Infinity
+      ? from.reduce((a, b) => (b.height > a.height ? b : a))
+      : from.reduce((a, b) => (Math.abs(b.height - target) < Math.abs(a.height - target) ? b : a));
 
     const jw = getJwPlayer();
-    if (jw && typeof jw.setCurrentQuality === 'function') {
-      const levels = getQualityLevels().filter((l) => l.height > 0);
-      if (levels.length > 0) {
-        levels.sort((a, b) => Math.abs(a.height - targetHeight) - Math.abs(b.height - targetHeight));
-        try { jw.setCurrentQuality(levels[0].index); return true; } catch {}
-      }
-    }
-
     const hls = getHlsJsInstance();
-    if (hls && Array.isArray(hls.levels) && hls.levels.length > 0) {
-      const levels = hls.levels.map((l, idx) => ({ index: idx, height: Number(l.height) || 0 })).filter((l) => l.height > 0);
-      if (levels.length > 0) {
-        levels.sort((a, b) => Math.abs(a.height - targetHeight) - Math.abs(b.height - targetHeight));
-        try { hls.currentLevel = levels[0].index; return true; } catch {}
-      }
-    }
-
     const vjs = getVideoJsPlayer();
-    if (vjs && typeof vjs.qualityLevels === 'function') {
-      try {
+    settledAt = performance.now();
+    try {
+      if (typeof jw?.setCurrentQuality === 'function') {
+        if (jw.getCurrentQuality?.() !== index) jw.setCurrentQuality(index);
+      } else if (hls?.levels?.length) {
+        if (hls.autoLevelEnabled || hls.currentLevel !== index) hls.currentLevel = index;
+      } else if (typeof vjs?.qualityLevels === 'function') {
         const ql = vjs.qualityLevels();
-        let bestIdx = -1;
-        let bestDiff = Infinity;
-        for (let i = 0; i < ql.length; i++) {
-          const h = Number(ql[i].height) || 0;
-          if (h > 0 && Math.abs(h - targetHeight) < bestDiff) {
-            bestDiff = Math.abs(h - targetHeight);
-            bestIdx = i;
-          }
-        }
-        if (bestIdx >= 0) {
-          for (let i = 0; i < ql.length; i++) ql[i].enabled = i === bestIdx;
-          return true;
-        }
-      } catch {}
-    }
-
-    return false;
+        for (let i = 0; i < ql.length; i++) ql[i].enabled = i === index;
+      }
+    } catch {}
   }
+  // Notre propre réglage n'est pas son choix : il ne doit pas être retenu
+  const changedByHim = () => performance.now() - settledAt > 2000;
 
   // Le lecteur renonce pour de bon (une playlist qui ne vient pas en 10 s lui suffit) et ne réessaie jamais
   const gaveUp = (engine) => (e) => emitToController('PLAYER_ERROR', { lecteur: engine, code: e?.code ?? e?.details ?? null, texte: String(e?.message || e?.type || '').slice(0, 120) });
@@ -769,13 +761,14 @@
         const curIdx = typeof jw.getCurrentQuality === 'function' ? jw.getCurrentQuality() : -1;
         const cur = levels[curIdx] || null;
         emitToController('QUALITY_INFO', { engine: 'jwplayer', levels, currentIndex: curIdx, currentHeight: cur?.height || null });
+        settleQuality();
       };
       jw.on('levels', emitLevels);
       jw.on('levelsChanged', (ev) => {
         const levels = getQualityLevels();
         const idx = ev?.currentQuality ?? (typeof jw.getCurrentQuality === 'function' ? jw.getCurrentQuality() : -1);
         const lvl = levels[idx] || null;
-        if (lvl && lvl.height > 0) {
+        if (lvl && lvl.height > 0 && changedByHim()) {
           emitToController('QUALITY_USER_CHANGED', { height: lvl.height, label: lvl.label });
         }
       });
@@ -794,13 +787,15 @@
         const levels = getQualityLevels();
         const cur = levels[hls.currentLevel] || null;
         emitToController('QUALITY_INFO', { engine: 'hlsjs', levels, currentIndex: hls.currentLevel, currentHeight: cur?.height || null });
+        settleQuality();
       };
       emitHls();
+      hls.on('hlsManifestParsed', emitHls);
       hls.on('hlsError', (_e, data) => { if (data?.fatal) gaveUp('hlsjs')(data); });
       hls.on('hlsLevelSwitched', (_e, data) => {
         const levels = getQualityLevels();
         const lvl = levels[data?.level];
-        if (lvl && lvl.height > 0 && !hls.autoLevelEnabled) {
+        if (lvl && lvl.height > 0 && !hls.autoLevelEnabled && changedByHim()) {
           emitToController('QUALITY_USER_CHANGED', { height: lvl.height, label: lvl.label });
         }
       });
@@ -908,7 +903,8 @@
       }
 
       case 'SET_QUALITY': {
-        applyQualityHeight(Number(payload?.height));
+        wantedHeight = Number(payload?.height) || 0;
+        settleQuality();
         break;
       }
 

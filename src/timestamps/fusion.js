@@ -201,6 +201,9 @@ export function parseAnimeSkipTimeline(episode, actualDuration) {
       intermissions.push({
         start: c.start,
         end: c.end,
+        // Fiche d'un autre montage : le logo y est ailleurs (Hunter x Hunter E3, une minute de plus, 9 s d'histoire sautées).
+        // Jusqu'à 15 s, c'est la carte de fin de Crunchyroll : rien ne bouge avant
+        ...(durationDiff > 15 ? { otherCut: true } : {}),
         ...(recapEnd != null ? { recapEnd } : {}),
         source: 'anime-skip'
       });

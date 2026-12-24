@@ -30,5 +30,23 @@
   "chainsaw-man/saison1/vostfr": {
     "1": { "role": "reglage", "op": [135, 224.8], "ed": [1435.5, 1525] },
     "3": { "role": "reglage", "op": [276.2, 365.8], "ed": [1344.7, 1435] }
+  },
+  "fullmetal-alchemist-brotherhood/saison1/vostfr": {
+    "1": { "role": "validation", "op": [60, 149.5], "milieu": [653, 659.5], "ed": [1347.5, 1438], "apercu": [1438, 1470] },
+    "2": { "role": "validation", "op": [31, 121], "milieu": [719, 725], "ed": [1348, 1438.5], "apercu": [1438.5, 1470] },
+    "3": { "role": "validation", "resume": [0, 31], "op": [31, 121], "milieu": [773, 779], "ed": [1347.5, 1438.5], "apercu": [1438.5, 1470] },
+    "4": { "role": "validation", "resume": [0, 31], "op": [31, 121], "flou": [121, 152], "milieu": [702, 708], "ed": [1348, 1438.5], "apercu": [1438.5, 1470] }
+  },
+  "hunter-x-hunter/saison1/vostfr": {
+    "1": { "role": "validation", "op": [0, 77], "milieu": [618.5, 628.5], "ed": [1266.5, 1346.5], "apercu": [1346.5, 1361] },
+    "2": { "role": "validation", "resume": [0, 33], "op": [33, 109.5], "flou": [109.5, 123.5], "milieu": [764.5, 774.5], "ed": [1266.5, 1347], "apercu": [1347, 1361] },
+    "3": { "role": "validation", "resume": [0, 33], "op": [33, 109.5], "flou": [109.5, 126.5], "milieu": [744, 754], "ed": [1266, 1346.5], "apercu": [1346.5, 1361] },
+    "4": { "role": "validation", "resume": [0, 33], "op": [33, 109.5], "flou": [109.5, 126.5], "milieu": [742.5, 752.5], "ed": [1266.5, 1346.5], "apercu": [1346.5, 1361] }
+  },
+  "spy-x-family/saison1/vostfr": {
+    "1": { "role": "validation", "flou": [1315.5, 1359.5], "apercu": [1441, 1452] },
+    "2": { "role": "validation", "op": [0.5, 91], "apercu": [1441, 1452] },
+    "3": { "role": "validation", "op": [81, 171], "ed": [1349.5, 1441], "apercu": [1441, 1452] },
+    "4": { "role": "validation", "op": [0.5, 91], "ed": [1351, 1441], "apercu": [1441, 1452] }
   }
 }

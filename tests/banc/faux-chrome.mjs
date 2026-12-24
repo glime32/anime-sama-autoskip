@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+
 // Assez de chrome.* pour faire tourner le vrai service worker dans node.
 export function installerFauxChrome(disque = {}) {
   globalThis.ServiceWorkerGlobalScope ??= class {};
@@ -17,7 +19,11 @@ export function installerFauxChrome(disque = {}) {
     runtime: {
       onMessage: { addListener: (f) => ecouteurs.push(f) },
       onInstalled: evenement(), onStartup: evenement(),
-      getURL: (x) => `data:application/json,{"version":"0"}#${x}`,
+      getURL: (x) => {
+        if (!x.startsWith('src/data/')) return `data:application/json,{"version":"0"}#${x}`;
+        const f = new URL(`../../${x}`, import.meta.url);
+        return `data:application/json,${fs.existsSync(f) ? encodeURIComponent(fs.readFileSync(f, 'utf8')) : 'null'}`;
+      },
       getManifest: () => ({ version: '0', content_scripts: [] }),
       getContexts: async () => [],
       sendMessage: async () => null,

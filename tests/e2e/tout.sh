@@ -1,8 +1,7 @@
 #!/bin/sh
-# Un essai réel par bug déjà vu, sans fenêtre et muet. À passer avant chaque sortie, sur l'autre PC. Quatre lots qui ne
-# dépendent pas l'un de l'autre, à lancer ensemble (environ 3 min) :
-#   for l in a b c d; do tests/banc/fixe.sh --essai tout-$l "sh tests/e2e/tout.sh $l"; done
-#   puis --journal tout-a, tout-b, tout-c, tout-d
+# Un essai réel par bug déjà vu, sans fenêtre et muet. À passer avant chaque sortie, sur l'autre PC. Cinq lots, l'un après
+# l'autre : lancés ensemble, le PC est trop chargé et des essais ratent à tort (24/12).
+#   tests/banc/fixe.sh --essai tout-a "sh tests/e2e/tout.sh a", attendre la fin (--journal tout-a), puis b, c, d, e
 export MODELE="${MODELE:-$HOME/banc-autoskip/profils/profil-modele}"
 export HELIUM="${HELIUM:-$HOME/helium-maison/sorties/v3-0.23.4.1-7/helium}"
 cd "$(dirname "$0")/../.." || exit 1
@@ -30,5 +29,9 @@ case $1 in
     essai "lecteur suivant mort" tests/e2e/panne.mjs $S/saison3 17 1290 --panne mort
     essai "lien perdu au milieu" tests/e2e/panne.mjs $S/saison3 17 300 --panne coupe --limite 80
     essai "serveur en panne, réserve qui joue encore" tests/e2e/panne.mjs $S/saison3 17 300 --panne refus --limite 80 ;;
+  e)
+    essai "que du SD : proposé, jamais pris" tests/e2e/panne.mjs $S/saison3 17 300 --panne sd --limite 160
+    essai "Vidmoly et Uqload dans leur version HD" tests/e2e/hauteurs.mjs $S/saison6 6 --lecteurs Vidmoly,Uqload
+    essai "mise à jour, page ouverte" tests/e2e/maj.mjs "$HOME/extensions/anime-sama-autoskip" ;;
 esac
 [ $rates = 0 ] && echo "tout est bon" || echo "$rates raté(s)"

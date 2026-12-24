@@ -54,7 +54,6 @@
   let configured = false;
   let siteIntro = false;
   let settingVolume = false;
-  let qualityApplied = false;
   let durationTold = 0;
   let dismissResumeUntil = 0;
 
@@ -165,10 +164,13 @@
     applyQuality();
   }
   function applyQuality() {
-    if (!state.settings?.preserveQuality || !state.playerPrefs?.qualityHeight || qualityApplied) return;
-    toMain('SET_QUALITY', { height: state.playerPrefs.qualityHeight });
-    qualityApplied = true;
+    if (!state.settings?.enabled) return;
+    // Une qualité SD n'est jamais remise d'un épisode à l'autre
+    const his = state.settings.preserveQuality ? state.playerPrefs?.qualityHeight : 0;
+    toMain('SET_QUALITY', { height: his >= 720 ? his : 0 });
   }
+  // La meilleure image que ce lecteur sait donner
+  let tallest = 0;
 
   // --- sauts
 
@@ -563,7 +565,7 @@
       if (Math.abs(video.currentTime - startPoint()) > 0.4) video.currentTime = startPoint();
     }
     log('suite_prete', { reserve: detail.bufferedAhead, essais: warm.tries, delai_depasse: Boolean(detail.fallbackTimeout) });
-    toHost('PRELOAD_READY', { duration: Number.isFinite(video?.duration) ? video.duration : null, startSec: startPoint(), ...detail });
+    toHost('PRELOAD_READY', { duration: Number.isFinite(video?.duration) ? video.duration : null, startSec: startPoint(), height: Math.max(tallest, video?.videoHeight || 0), ...detail });
   }
   function startPreloadClock() {
     if (!preloading || warm.timer) return;
@@ -691,7 +693,7 @@
       siteIntro = Boolean(payload?.active);
       if (!siteIntro && preloading) drivePreload();
     } else if (event === 'QUALITY_INFO') {
-      if (!preloading) applyQuality();
+      tallest = Math.max(tallest, ...(payload?.levels || []).map((l) => l.height || 0));
     } else if (event === 'QUALITY_USER_CHANGED') {
       if (!preloading && payload?.height) toHost('QUALITY_CHANGED', payload);
     } else if (event === 'REQUEST_HOST_FULLSCREEN') {
@@ -796,6 +798,7 @@
       refresh();
       findVideo();
       if (preloading) {
+        applyQuality();
         drivePreload();
         startPreloadClock();
       } else {
@@ -847,7 +850,6 @@
       clearTimeout(warm.timer);
       episodeIndex = typeof p?.episodeIndex === 'number' ? p.episodeIndex : episodeIndex;
       durationTold = 0;
-      qualityApplied = false;
       take(p);
       if (typeof p?.preloadTargetStart === 'number') state.preloadTargetStart = p.preloadTargetStart;
       startOver();

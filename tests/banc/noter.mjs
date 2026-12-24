@@ -1,5 +1,6 @@
 // Note une version de l'extension contre la vérité : que saute-t-elle, qu'oublie-t-elle, coupe-t-elle de l'histoire ?
-//   node tests/banc/noter.mjs données/ dossier-de-la-version [filtre] [--detail] [--sans-avance] [--bases-seules] [--sans-anime-skip]
+//   node tests/banc/noter.mjs données/ dossier-de-la-version [filtre] [--detail] [--sans-avance] [--bases-seules] [--sans-anime-skip] [--mesures]
+// --mesures : les saisons de src/data/autres, comme avec le réglage measuredOthers allumé
 // Version 2.0 : bases seules. 2.1 : bases + écoute au fil de la lecture. Ensuite : analyse d'avance des épisodes.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -116,7 +117,14 @@ for (const [serie, eps] of Object.entries(verite)) {
   if (serie === '_' || !serie.includes(filtre)) continue;
   const notes = Object.keys(eps).map(Number).filter((e) => fs.existsSync(`${donnees}/${serie}/${e}.json`));
   let horaires = {};
-  if (avance) horaires = await avance.pourLeBanc({ serie, eps: notes, tous: presents(`${donnees}/${serie}`), lire: (n) => charger(`${donnees}/${serie}`, n), bases: (n) => basesDe(serie, n), themes: JSON.parse(fs.existsSync(`${donnees}/${serie}/themes.json`) ? fs.readFileSync(`${donnees}/${serie}/themes.json`, 'utf8') : '[]'), fuseTimestamps });
+  if (suite.includes('--mesures')) {
+    for (const ep of notes) {
+      const { brut, d } = basesDe(serie, ep);
+      const f = path.resolve(version, `src/data/autres/${d?.malId}.json`);
+      const m = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')).episodes[ep] : null;
+      if (m) horaires[ep] = avance.decide({ found: m.found, base: fuseTimestamps({ ...brut, actualDuration: m.duration, descriptor: d }), duration: m.duration });
+    }
+  } else if (avance) horaires = await avance.pourLeBanc({ serie, eps: notes, tous: presents(`${donnees}/${serie}`), lire: (n) => charger(`${donnees}/${serie}`, n), bases: (n) => basesDe(serie, n), themes: JSON.parse(fs.existsSync(`${donnees}/${serie}/themes.json`) ? fs.readFileSync(`${donnees}/${serie}/themes.json`, 'utf8') : '[]'), fuseTimestamps });
   else if (direct) horaires = await versionDirecte(serie, presents(`${donnees}/${serie}`));
   for (const ep of notes) {
     const duree = JSON.parse(fs.readFileSync(`${donnees}/${serie}/${ep}.json`, 'utf8')).duree;

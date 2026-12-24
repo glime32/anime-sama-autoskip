@@ -6,7 +6,12 @@
 (() => {
   'use strict';
 
-  const CHANNEL = 'AS_HOST_BRIDGE';
+  // Une mise à jour remet ce script dans la page ouverte : l'ancien se tait. Avant la 2.7.3 il ne savait pas le faire,
+  // d'où ce canal à un autre nom.
+  const CHANNEL = 'AS_HOST_BRIDGE_2';
+  const life = new AbortController();
+  document.dispatchEvent(new Event('as-page-releve'));
+  document.addEventListener('as-page-releve', () => life.abort(), { signal: life.signal });
 
   function getSelects() {
     return {
@@ -57,43 +62,26 @@
 
     if (info && info.mort) dead = true;
     const name = info?.nom || (hostname ? hostname.split('.').slice(-2, -1)[0] : null);
-    return { host: hostname, name, dead };
+    // La pastille HD ou SD du site ; s'il n'en met pas, l'image vue en préparant ce lecteur. null : on ne sait pas encore
+    return { host: hostname, name, dead, hd: info?.hd ?? seen.get(name) ?? null };
+  }
+  const seen = new Map();
+
+  // Un lecteur SD n'est jamais pris de nous-mêmes : s'il ne reste que ça, player est vide et sd dit lequel lui proposer.
+  // avoid : ceux qui viennent de lâcher sur cet épisode ; keep : celui qu'il regarde déjà ; pick : celui qu'il vient d'accepter
+  function choosePlayer(links, { preferred = null, fallback = -1, avoid = [], keep = -1, pick = -1 } = {}) {
+    const able = links.map((raw, k) => ({ k, raw, ...getHostInfoForLink(raw) })).filter((x) => x.raw && !x.dead && !avoid.includes(x.k));
+    const named = (x) => Boolean(preferred) && x.name?.toLowerCase() === preferred.toLowerCase();
+    const picked = able.find((x) => x.k === pick);
+    if (picked) return { player: picked, sd: null };
+    const good = able.filter((x) => x.hd !== false || x.k === keep);
+    const player = good.find(named) || good.find((x) => x.k === fallback) || good.find((x) => x.hd) || good[0] || null;
+    return { player, sd: player ? null : able.find(named) || able[0] || null };
   }
 
-  // avoid : les lecteurs qui viennent de lâcher sur cet épisode ; -1 s'il n'en reste aucun autre
-  function pickBestPlayerForEpisode(epIdx, preferredHostName, fallbackPlayerIdx, avoid = []) {
+  function linksOf(epIdx) {
     const { playerSelect } = getSelects();
-    if (!playerSelect) return 0;
-    const count = playerSelect.options.length;
-
-    // 1. Try matching preferred player host name (e.g. "Vidmoly", "Uqload")
-    if (preferredHostName) {
-      const target = preferredHostName.toLowerCase();
-      for (let k = 0; k < count; k++) {
-        const raw = getRawLink(k, epIdx);
-        if (!raw || avoid.includes(k)) continue;
-        const info = getHostInfoForLink(raw);
-        if (!info.dead && info.name && info.name.toLowerCase() === target) {
-          return k;
-        }
-      }
-    }
-
-    // 2. Try fallback player index if working
-    if (fallbackPlayerIdx >= 0 && fallbackPlayerIdx < count && !avoid.includes(fallbackPlayerIdx)) {
-      const raw = getRawLink(fallbackPlayerIdx, epIdx);
-      const info = getHostInfoForLink(raw);
-      if (raw && !info.dead) return fallbackPlayerIdx;
-    }
-
-    // 3. First working player
-    for (let k = 0; k < count; k++) {
-      const raw = getRawLink(k, epIdx);
-      const info = getHostInfoForLink(raw);
-      if (raw && !info.dead && !avoid.includes(k)) return k;
-    }
-
-    return avoid.length ? -1 : Math.max(0, fallbackPlayerIdx);
+    return Array.from({ length: playerSelect?.options.length || 0 }, (_, k) => getRawLink(k, epIdx));
   }
 
   // token : celui d'une autre page que celle-ci
@@ -175,20 +163,23 @@
   }
 
   // Un épisode de cette saison-là, chez son lecteur préféré s'il y est
-  async function resolveInSeason(season, epIdx, preferredHostName, avoid = []) {
+  function chooseInSeason(season, epIdx, wishes) {
     window.epsMeta = Object.assign(window.epsMeta || {}, season.meta);
-    const able = season.lists.map((l, k) => ({ k, raw: l[epIdx], ...getHostInfoForLink(l[epIdx]) })).filter((x) => x.raw && !x.dead && !avoid.includes(x.k));
-    const pick = able.find((x) => x.name?.toLowerCase() === preferredHostName?.toLowerCase()) || able[0];
-    const url = pick && (await resolveRawLink(pick.raw, season.token));
-    return url ? { url, playerIndex: pick.k, playerName: pick.name, playerHost: pick.host } : null;
+    return choosePlayer(season.lists.map((l) => l[epIdx]), wishes);
   }
+  async function resolveInSeason(season, epIdx, wishes) {
+    const { player, sd } = chooseInSeason(season, epIdx, wishes);
+    const url = player && (await resolveRawLink(player.raw, season.token));
+    return { ...(url ? { url, playerIndex: player.k, playerName: player.name, playerHost: player.host, hd: player.hd } : {}), sd: offer(sd) };
+  }
+  const offer = (sd) => sd && { playerIndex: sd.k, playerName: sd.name };
 
   async function nextSeasonSources(count) {
     const season = await readNextSeason();
     if (!season) return null;
     const sources = {};
     for (let i = 0; i < Math.min(count, season.total); i++) {
-      const light = await resolveInSeason(season, i, 'Uqload');
+      const light = await resolveInSeason(season, i, { preferred: 'Uqload' });
       if (/uqload/i.test(light?.playerName || '')) sources[i] = [{ name: light.playerName, url: light.url }];
     }
     return { pathname: season.pathname, sources };
@@ -241,7 +232,7 @@
         document.querySelectorAll('#nextEpisode, #lastEpisode').forEach((b) => window.setBtnDisabled(b, last));
       }
     });
-    window.updateNavBoundaries.__asWrapped = true;
+    window.updateNavBoundaries.__asWrapped2 = true;
     return syncUiAfterSwap(epIdx, playerIdx);
   }
 
@@ -295,6 +286,7 @@
       playerName: hostInfo.name || null,
       playerHost: hostInfo.host || null,
       playerDead: hostInfo.dead,
+      playerSd: hostInfo.hd === false,
       iframeSrc: iframe ? iframe.getAttribute('src') || '' : '',
       nextSeason
     };
@@ -336,12 +328,12 @@
 
   function applyPreferredPlayer(preferredHostName) {
     const { epSelect, playerSelect } = getSelects();
-    if (!epSelect || !playerSelect || !preferredHostName) return false;
+    if (!epSelect || !playerSelect) return false;
     const epIdx = Math.max(0, epSelect.selectedIndex);
     const currIdx = Math.max(0, playerSelect.selectedIndex);
-    const bestIdx = pickBestPlayerForEpisode(epIdx, preferredHostName, currIdx);
-    if (bestIdx !== currIdx) {
-      playerSelect.selectedIndex = bestIdx;
+    const { player } = choosePlayer(linksOf(epIdx), { preferred: preferredHostName, fallback: currIdx });
+    if (player && player.k !== currIdx) {
+      playerSelect.selectedIndex = player.k;
       if (typeof window.selectLecteur === 'function') {
         window.selectLecteur();
       }
@@ -386,22 +378,18 @@
         }
         case 'RESOLVE_EPISODE': {
           const epIdx = payload?.episodeIndex;
-          const prefHost = payload?.preferredHostName || null;
-          const fallbackIdx = payload?.fallbackPlayerIndex ?? 0;
-          const avoid = payload?.avoid || [];
+          const wishes = { preferred: payload?.preferredHostName, avoid: payload?.avoid, pick: payload?.pick, keep: payload?.keep };
           if (payload?.nextSeason) {
             const season = await readNextSeason();
-            const found = season && (await resolveInSeason(season, epIdx, prefHost, avoid));
+            const found = season && (await resolveInSeason(season, epIdx, wishes));
             reply(reqId, {
-              ok: Boolean(found), ...found, episodeIndex: epIdx, episodeLabel: `Episode ${epIdx + 1}`,
+              ok: Boolean(found?.url), ...found, episodeIndex: epIdx, episodeLabel: `Episode ${epIdx + 1}`,
               season: season && { pathname: season.pathname, total: season.total, plain: season.plain }
             });
             break;
           }
-          const playerIdx = pickBestPlayerForEpisode(epIdx, prefHost, fallbackIdx, avoid);
-          const raw = playerIdx < 0 ? null : getRawLink(playerIdx, epIdx);
-          const info = getHostInfoForLink(raw);
-          const url = await resolveRawLink(raw);
+          const { player, sd } = choosePlayer(linksOf(epIdx), { ...wishes, fallback: payload?.fallbackPlayerIndex ?? 0 });
+          const url = await resolveRawLink(player?.raw);
           const { epSelect } = getSelects();
           const epLabel = epSelect?.options?.[epIdx]?.text || `Episode ${epIdx + 1}`;
           reply(reqId, {
@@ -409,10 +397,25 @@
             url,
             episodeIndex: epIdx,
             episodeLabel: epLabel,
-            playerIndex: playerIdx,
-            playerName: info.name,
-            playerHost: info.host
+            playerIndex: player?.k ?? -1,
+            playerName: player?.name,
+            playerHost: player?.host,
+            hd: player?.hd,
+            sd: offer(sd)
           });
+          break;
+        }
+        // Reste-t-il autre chose que du SD pour cet épisode ? Sans rien charger ni changer
+        case 'ONLY_SD': {
+          const season = payload?.nextSeason ? await readNextSeason() : null;
+          const wishes = { preferred: payload?.preferredHostName };
+          const found = season ? chooseInSeason(season, payload.episodeIndex, wishes) : payload?.nextSeason ? {} : choosePlayer(linksOf(payload?.episodeIndex), wishes);
+          reply(reqId, { ok: true, sd: offer(found.sd) });
+          break;
+        }
+        case 'PLAYER_SEEN': {
+          if (payload?.playerName) seen.set(payload.playerName, payload.height >= 720);
+          reply(reqId, { ok: true });
           break;
         }
         case 'LIGHT_SOURCES': {
@@ -440,11 +443,8 @@
           }
           const nextIdx = epSelect.selectedIndex + 1;
           if (nextIdx < epSelect.options.length) {
-            const prefHost = payload?.preferredHostName || null;
-            if (playerSelect && prefHost) {
-              const bestIdx = pickBestPlayerForEpisode(nextIdx, prefHost, playerSelect.selectedIndex);
-              playerSelect.selectedIndex = bestIdx;
-            }
+            const { player } = choosePlayer(linksOf(nextIdx), { preferred: payload?.preferredHostName, fallback: playerSelect?.selectedIndex, pick: payload?.pick });
+            if (player) playerSelect.selectedIndex = player.k;
             epSelect.selectedIndex = nextIdx;
             if (typeof window.selectEpisode === 'function') {
               window.selectEpisode();
@@ -478,7 +478,7 @@
     } catch (err) {
       reply(reqId, { ok: false, error: String(err?.message || err) });
     }
-  });
+  }, { signal: life.signal });
 
   // Hook updateNavBoundaries & select changes to emit episode/player changes instantly
   function hookPageEvents() {
@@ -493,34 +493,34 @@
         setTimeout(() => emit('PLAYER_CHANGED', buildSnapshot()), 50);
       });
     }
-    if (typeof window.updateNavBoundaries === 'function' && !window.updateNavBoundaries.__asWrapped) {
+    if (typeof window.updateNavBoundaries === 'function' && !window.updateNavBoundaries.__asWrapped2) {
       const orig = window.updateNavBoundaries;
       const wrapped = function (...args) {
         const r = orig.apply(this, args);
         emit('STATE_CHANGED', buildSnapshot());
         return r;
       };
-      wrapped.__asWrapped = true;
+      wrapped.__asWrapped2 = true;
       window.updateNavBoundaries = wrapped;
     }
-    if (typeof window.placerLecteur === 'function' && !window.placerLecteur.__asWrapped) {
+    if (typeof window.placerLecteur === 'function' && !window.placerLecteur.__asWrapped2) {
       const orig = window.placerLecteur;
       const wrapped = function (...args) {
         const r = orig.apply(this, args);
         emit('STATE_CHANGED', buildSnapshot());
         return r;
       };
-      wrapped.__asWrapped = true;
+      wrapped.__asWrapped2 = true;
       window.placerLecteur = wrapped;
     }
-    if (typeof window.updateUIAfterLoad === 'function' && !window.updateUIAfterLoad.__asWrapped) {
+    if (typeof window.updateUIAfterLoad === 'function' && !window.updateUIAfterLoad.__asWrapped2) {
       const orig = window.updateUIAfterLoad;
       const wrapped = function (...args) {
         const r = orig.apply(this, args);
         emit('STATE_CHANGED', buildSnapshot());
         return r;
       };
-      wrapped.__asWrapped = true;
+      wrapped.__asWrapped2 = true;
       window.updateUIAfterLoad = wrapped;
     }
   }

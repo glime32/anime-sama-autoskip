@@ -5,6 +5,7 @@
 //   coupe : l'épisode en cours perd son lien au milieu (403), un lien neuf marche
 //   refus : le serveur de l'épisode en cours tombe (502) pendant que la réserve joue encore, lien neuf compris (3x18, 23/12)
 //   perime : longue pause, puis reprise avec un lien périmé ; la playlist répond, les morceaux non (403)
+//   sd : tous les lecteurs HD tombent, il ne reste que VOE ; il doit être proposé, pas pris, puis marcher d'un clic
 //   aucune : rien n'est cassé, pour comparer
 //   --vus 5:0-20 : fait comme s'il avait regardé ce morceau de l'épisode 5 (une répétition n'est sautée que si l'original est vu)
 import path from 'node:path';
@@ -71,6 +72,7 @@ h.ecouter(async ({ method, params, sessionId }) => {
     if (video && !coupe && c.rang === 0) { vieux.add(jeton(params.request.url)); c.hote = hote; }
     if (panne === 'refus' && coupe && video && hote === cadres.find((x) => x.rang === 0 && x.hote)?.hote) return cdp('Fetch.fulfillRequest', { requestId: params.requestId, responseCode: 502 }, sessionId);
     if (panne === 'perime' && coupe && video && !liste && vieux.has(jeton(params.request.url))) return cdp('Fetch.fulfillRequest', { requestId: params.requestId, responseCode: 403 }, sessionId);
+    if (panne === 'sd' && coupe && video && /ansembed|vidmoly|uqload/.test(params.request.headers.Referer || '')) return cdp('Fetch.fulfillRequest', { requestId: params.requestId, responseCode: 502 }, sessionId);
     if (panne === 'coupe' && coupe && video && c.rang === 0) return cdp('Fetch.fulfillRequest', { requestId: params.requestId, responseCode: 403 }, sessionId);
     return suivre();
   }
@@ -139,7 +141,7 @@ try {
   }
   await js(l, `document.querySelector('video').currentTime = ${position}`);
   dire('départ', JSON.stringify(await etat()));
-  if (panne === 'coupe') { await attendre(4000); coupe = true; dire('lien coupé'); await js(l, `document.querySelector('video').currentTime += 60`); }
+  if (panne === 'coupe' || panne === 'sd') { await attendre(4000); coupe = true; dire('lien coupé'); await js(l, `document.querySelector('video').currentTime += 60`); }
 
   if (panne === 'refus') { await attendre(5000); coupe = true; dire('le serveur tombe'); }
   if (panne === 'perime') {
@@ -153,6 +155,23 @@ try {
     dire('il relance, lien périmé');
   }
   let avant = '';
+  if (panne === 'sd') {
+    const VOE = /voe|teresapolitical/i;
+    const BOUTON = `(() => { const e = document.querySelector('.as-sd'); return e && !e.hidden ? e.textContent : ''; })()`;
+    let propose = '';
+    let e = await etat();
+    while (!propose && !VOE.test(e.lecteur + e.hote) && Date.now() - debut < (limiteSec - 35) * 1000) {
+      await attendre(500);
+      propose = await js(page, BOUTON);
+      e = await etat();
+    }
+    dire(propose ? `proposé : « ${propose} »` : 'rien proposé', '| lecteur en place :', e.lecteur, e.hote);
+    const visible = await js(page, `(() => { const r = document.getElementById('playerDF').getBoundingClientRect(); const x = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return x?.id; })()`);
+    dire('au milieu du lecteur :', visible);
+    if (process.env.IMAGE) (await import('node:fs')).writeFileSync(process.env.IMAGE, Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' }, page)).data, 'base64'));
+    if (!propose || VOE.test(e.lecteur + e.hote) || visible !== 'playerDF') { dire('RATÉ : un lecteur SD pris sans lui, ou pas proposé'); process.exitCode = 1; }
+    if (propose) await js(page, `document.querySelector('.as-sd button').click()`);
+  }
   while (Date.now() - debut < (limiteSec - 12) * 1000) {
     await attendre(500);
     const e = await etat();
@@ -165,7 +184,7 @@ try {
   // Quelle que soit la panne, à la fin ça joue
   const joue = !b.pause && b.pret > 2 && b.t > a.t + 1;
   if (!joue) dire('RATÉ : la lecture ne repart pas');
-  process.exitCode = joue ? 0 : 1;
+  process.exitCode ||= joue ? 0 : 1;
   let fond = null;
   for (let i = 0; i < 10 && !fond; i++) {
     fond = (await h.cibles()).find((c) => c.type === 'service_worker' && c.url.includes('service-worker'));

@@ -21,6 +21,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   // Écoute d'avance des épisodes voisins, en 360p (environ 100 Mo par épisode) : 'auto', true ou false, voir network.js.
   // Éteinte le 23/12 : son portable chauffait. À remettre sur 'auto' quand ce sera mesuré chez lui.
   preListen: false,
+  // Saisons d'autres animes mesurées sur un autre PC (src/data/autres, tests/banc/autres.mjs). Éteint : attend son choix.
+  measuredOthers: false,
   // Canon, filler… à côté des langues
   showEpisodeKind: true,
   // Passages en couleur sur la barre du lecteur

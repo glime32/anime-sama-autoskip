@@ -9,7 +9,8 @@ import { resumes } from '../banc/prouver.mjs';
 
 const dossier = new URL('../../src/data/', import.meta.url);
 const lire = (f) => JSON.parse(fs.readFileSync(new URL(f, dossier), 'utf8'));
-globalThis.chrome = { runtime: { getURL: (x) => x } };
+const saisons = fs.readdirSync(dossier).filter((f) => f.endsWith('.json'));
+globalThis.chrome = { runtime: { getURL: (x) => x }, storage: { local: { get: async () => ({}) } } };
 globalThis.fetch = async (u) => {
   const f = u.split('/').pop();
   if (!fs.existsSync(new URL(f, dossier))) throw new TypeError('Failed to fetch');
@@ -41,7 +42,7 @@ test('4x19 et 5x01 : la scène après le générique est gardée jusqu à la car
 });
 
 test('saisons livrées : aucun résumé sauté d office tant que l original n a pas été vu', () => {
-  for (const f of fs.readdirSync(dossier)) {
+  for (const f of saisons) {
     for (const [n, m] of Object.entries(lire(f).episodes)) {
       const ts = decide({ found: m.found, base: { recap: { start: 0, end: 60 }, postOpRecap: { start: m.found.op?.end ?? 0, end: (m.found.op?.end ?? 0) + 45 }, intermissions: [], meta: {} }, duration: m.duration });
       const l = globalThis.asPassages.buildPassages(ts, REGLAGES).filter((p) => ['recap', 'post-op-recap', 'replay'].includes(p.kind) && p.mode === 'auto');
@@ -82,7 +83,7 @@ test('quelques secondes déjà vues au milieu d une scène neuve : pas un résum
 });
 
 test('morceaux prouvés : l original n est jamais lui-même un morceau déjà sauté', () => {
-  for (const f of fs.readdirSync(dossier)) {
+  for (const f of saisons) {
     const episodes = lire(f).episodes;
     for (const [n, m] of Object.entries(episodes)) for (const r of Object.values(m.found.repeats || {}).flat()) {
       const avant = Object.values(episodes[r.from.ep]?.found.repeats || {}).flat();
@@ -110,7 +111,7 @@ test('épisode ou anime pas mesuré, autre langue d une autre durée : rien', as
 });
 
 test('toutes les saisons livrées : passages dans l ordre, dans l épisode, de longueurs plausibles', () => {
-  for (const f of fs.readdirSync(dossier)) {
+  for (const f of saisons) {
     for (const [n, { duration, found }] of Object.entries(lire(f).episodes)) {
       const ici = `${f} épisode ${n}`;
       for (const [nom, min, max] of [['op', 40, 200], ['ed', 40, 200], ['eyecatch', 3, 21.5]]) {

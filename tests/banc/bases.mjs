@@ -4,6 +4,7 @@
 // pour rejouer hors ligne n'importe quelle version de l'extension.
 import fs from 'node:fs';
 import { installerFauxChrome } from './faux-chrome.mjs';
+import { STORAGE_KEYS } from '../../src/shared/constants.js';
 
 const { envoyer, disque } = installerFauxChrome();
 await import('../../src/background/service-worker.js');
@@ -16,12 +17,12 @@ for (const [cle, s] of Object.entries(JSON.parse(fs.readFileSync(liens, 'utf8'))
     if (fs.existsSync(sortie)) continue;
     let r;
     for (let essai = 0; essai < 12; essai++) {
-      r = await envoyer({ type: 'AS_FETCH_TIMESTAMPS', payload: { pathname: `/catalogue/${cle}/`, title: s.titre, episodeIndex: ep - 1, episodeLabel: `Episode ${ep}` } });
+      r = await envoyer({ type: 'AS_FETCH_TIMESTAMPS', payload: { pathname: `/catalogue/${cle}/`, title: s.titre, episodeIndex: ep - 1, episodeLabel: `Episode ${ep}`, totalEpisodes: s.total } });
       if (!r?.partial) break;
       await new Promise((f) => setTimeout(f, 4000));
     }
     const d = r?.descriptor;
-    const brut = disque.as_ts_cache_v2?.[`${d?.seasonKey}:e${d?.episode}`]?.data || null;
+    const brut = disque[STORAGE_KEYS.TIMESTAMP_CACHE]?.[`${d?.seasonKey}:e${d?.episode}`]?.data || null;
     fs.mkdirSync(`${dossier}/${cle}`, { recursive: true });
     fs.writeFileSync(sortie, JSON.stringify({ titre: s.titre, descripteur: d, incomplet: Boolean(r?.partial), brut }));
     const serie = disque[`as_show:${d?.animeSkipShowId}`]?.episodes;

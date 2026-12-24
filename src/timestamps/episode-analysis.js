@@ -209,6 +209,18 @@ function byPicture(ep, start, end, same) {
   return { start: first, end: last };
 }
 
+// Part des images communes avec les voisins, au même moment de la musique. null : pas assez d'images pour le dire
+function sharedPictures(ep, { start, end }, same) {
+  const verdict = verdictOf(ep, same);
+  let [yes, no] = [0, 0];
+  for (let t = start + 2; t < end - 2; t++) {
+    const v = verdict(t);
+    if (v === true) yes++;
+    else if (v === false) no++;
+  }
+  return yes + no >= 15 ? round2(yes / (yes + no)) : null;
+}
+
 // Sans musique officielle : ce qui revient chez les voisins.
 function findTheme(kind, ep, neighbours, runs, official) {
   const sure = official.find((s) => s.kind === kind);
@@ -228,7 +240,7 @@ function findTheme(kind, ep, neighbours, runs, official) {
   runs.forEach(({ episode, list }, i) => {
     for (const r of list) {
       const len = r.end - r.start;
-      if (len >= THEME.min && len <= THEME.max && r.ber <= THEME.ber && inZone(r)) votes.push({ ...widen(ep, r, neighbours[i], r.shift, 40), by: `e${episode}` });
+      if (len >= THEME.min && len <= THEME.max && r.ber <= THEME.ber && inZone(r)) votes.push({ ...widen(ep, r, neighbours[i], r.shift, 40), by: `e${episode}`, other: neighbours[i] });
     }
   });
   if (votes.length === 0) return null;
@@ -239,9 +251,12 @@ function findTheme(kind, ep, neighbours, runs, official) {
   const whole = core.filter((v) => v.end - v.start >= 75);
   const latest = Math.max(...(whole.length ? whole : core).map((v) => v.start));
   const starts = core.map((v) => v.start).filter((s) => near(s, latest, 8)).sort((x, y) => x - y);
+  const [start, end] = [round2(starts[(starts.length - 1) >> 1]), round2(median(core.map((v) => v.end)))];
+  const pictured = sharedPictures(ep, { start, end }, core);
   return {
-    start: round2(starts[(starts.length - 1) >> 1]),
-    end: round2(median(core.map((v) => v.end))),
+    start,
+    end,
+    ...(pictured === null ? {} : { pictured }),
     votes: new Set(core.map((v) => v.by)).size,
     ber: median(core.map((v) => v.ber)),
     theme: false

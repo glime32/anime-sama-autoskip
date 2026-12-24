@@ -105,7 +105,7 @@
     for (const m of ts.intermissions || []) {
       // Bords connus à l'image près, mais dans une autre copie de l'épisode, parfois décalée d'une image : on part deux
       // images avant le carton et on arrive une image après
-      add('intermission', m.start, m.end + (m.sharp ? 0.04 : 0), wrong.has('intermission') && settings.skipIntermission === 'auto' ? 'button' : settings.skipIntermission, { exact: m.source === 'audio', lead: m.sharp ? 0.1 : LEAD, why: why(m, 'intermission') });
+      add('intermission', m.start, m.end + (m.sharp ? 0.04 : 0), (wrong.has('intermission') || (m.otherCut && m.source === 'anime-skip')) && settings.skipIntermission === 'auto' ? 'button' : settings.skipIntermission, { exact: m.source === 'audio', lead: m.sharp ? 0.1 : LEAD, why: why(m, 'intermission') });
       if (m.recapEnd) addRest('replay', m, m.end, m.recapEnd);
     }
     if (ending) add('ending', ending.start, ending.end, modeOf('ending', settings.skipEnding), { scene, doubt: doubts.ending, exact: Boolean(ending.official), why: why(ending, 'ending') });

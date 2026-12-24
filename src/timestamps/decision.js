@@ -41,9 +41,15 @@ export function decide({ found, base: told, duration }) {
       say(kind, c, 'musique officielle, mais sur d’autres images que les voisins : pas sauté d’office');
       return c;
     }
+    // Même air qu'un voisin, sur d'autres images : la musique d'une scène, ou un générique qui défile dessus
+    if (mine && !mine.theme && mine.pictured < 0.25) {
+      const c = { ...seg(mine, 'ecoute', 0.9), overStory: true };
+      say(kind, c, 'même air qu’un voisin, pas les mêmes images : pas sauté d’office');
+      return c;
+    }
     if (mine) {
       const agrees = theirs && (near(mine.start, theirs.start, 6) || near(mine.end, theirs.end, 4));
-      const sure = mine.theme || mine.votes >= 2 || agrees;
+      const sure = mine.theme || mine.votes >= 2 || agrees || mine.pictured >= 0.8;
       if (sure || (mine.ber < 0.2 && mine.end - mine.start >= 60)) {
         // Même fin mais début plus tôt dans une fiche confirmée : l'écoute n'a pris le générique qu'en route
         const longer = !mine.theme && check.valid && theirs && near(mine.end, theirs.end + check.shift, 4) && theirs.start + check.shift < mine.start - 3 && theirs.end - theirs.start <= 100;
@@ -109,7 +115,7 @@ export function decide({ found, base: told, duration }) {
   if (card && (card.votes >= 2 || (baseMid && near(card.start, baseMid.start, 8)))) {
     intermissions.push({ ...seg(card, 'ecoute', 0.97), ...(card.sharp ? { sharp: true } : {}) });
     say('eyecatch', card, `${card.votes} voisins, mêmes images et même son${card.sharp ? ', bords à l’image près' : ''}${baseMid ? `, base à ${round2(baseMid.start - card.start)} s` : ''}`);
-  } else if (baseMid) {
+  } else if (baseMid && !baseMid.otherCut) {
     intermissions.push(seg(baseMid, 'base', 0.94));
     say('eyecatch', baseMid, 'base confirmée');
   } else if (card) say('eyecatch', null, `un seul voisin à ${round2(card.start)} : pas sauté`);
@@ -179,8 +185,8 @@ export async function pourLeBanc({ eps, tous, lire, bases, themes: raw, fuseTime
     const { brut, d } = bases(n);
     const base = fuseTimestamps({ ...brut, actualDuration: ep.duration, descriptor: d });
     const here = themesOf(n);
-    out[n] = decide({ found: analyzeEpisode(ep, around(n), { themes: here, known }), base, duration: ep.duration });
     const has = (l, kind) => l.some((t) => t.kind === kind);
+    out[n] = decide({ found: analyzeEpisode(ep, around(n), { themes: here, known }), base, duration: ep.duration });
     out[n].meta.absentThemes = ['op', 'ed'].filter((k) => has(list, k) && !has(here, k));
     out[n].oreille = { kinds: [...new Set(here.map((t) => t.kind))], until: ep.duration };
   }

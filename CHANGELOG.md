@@ -1,5 +1,20 @@
 # Journal
 
+## 2.7.3 · Fiche d'un autre montage · 24/12/2026
+
+### Nouveau
+- Autres animes mesurés sur un autre PC, éteint (réglage measuredOthers) : opening, ending et logo du milieu lus dans src/data/autres. tests/banc/autres.mjs les calcule avec le son et les vignettes déjà collectés. Un logo redessiné à chaque épisode est retrouvé par son air, s'il est commun à trois épisodes ; ses bords sont rentrés de 0,25 à 0,75 s, jamais dans l'histoire.
+
+### Corrigé
+- Un lecteur que le site affiche en SD (VOE) n'est plus jamais pris seul : ni secours, ni épisode ou saison d'après, ni lecteur retenu. S'il ne reste que lui, la vidéo reste et un petit bouton « Lire en SD » le propose. Choisi à la main, il vaut pour cet épisode. Lecteur sans pastille : jugé sur la hauteur de son image, 720 lignes au moins.
+- Uqload commençait en 360 pendant 6 s : sa version HD est demandée dès le début, préchargement compris.
+- Hunter x Hunter E3 : la fiche décrit un montage plus long d'une minute, et 9 s d'histoire étaient prises pour le logo. Au-delà de 15 s d'écart de durée, seulement le bouton.
+- Écoute d'avance : une musique d'ending entendue chez un voisin, mais sur d'autres images, n'est plus sautée (Spy x Family E1, 43 s d'histoire). Même son et mêmes images : un seul voisin suffit.
+
+### Banc
+- Douze épisodes de plus relevés à l'œil (Fullmetal Alchemist Brotherhood, Hunter x Hunter, Spy x Family). bases.mjs donne enfin le nombre d'épisodes : sans lui, Hunter x Hunter tombait sur la série de 1999.
+- tests/banc/comparer.mjs : deux versions font-elles les mêmes sauts dans les saisons livrées ? My Hero Academia, saisons 3 à 8 : 131 épisodes, 798 sauts, aucun ne change depuis la 2.7.2. Dans une langue pas mesurée, le logo du 3x12 passe au bouton : sa fiche est plus courte de 15,3 s.
+
 ## 2.7.2 · Saisons 6 à 8 · 24/12/2026
 
 ### Nouveau

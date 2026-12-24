@@ -102,6 +102,7 @@ chrome.runtime.onInstalled.addListener(async ({ reason, previousVersion }) => {
     try {
       await chrome.scripting.executeScript({ target: page, func: () => { window.asReleve = true; } });
       await chrome.scripting.insertCSS({ target: page, files: host.css });
+      await chrome.scripting.executeScript({ target: page, world: 'MAIN', files: ['src/content/host-main.js'] });
       await chrome.scripting.executeScript({ target: page, files: host.js });
       await chrome.scripting.executeScript({ target: frames, files: player.js });
     } catch (e) {
