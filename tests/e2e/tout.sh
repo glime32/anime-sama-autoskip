@@ -19,7 +19,9 @@ case $1 in
     essai "résumés après l'opening" tests/e2e/resumes.mjs $S/saison5 41587 6:apres 15:apres
     essai "touche S, et flèche droite dans un opening" tests/e2e/resumes.mjs $S/saison4 38408 16:s:3 5:fleche ;;
   b)
-    essai "plein écran : F et le bouton mêlés" tests/e2e/plein.mjs $S/saison3 4 --suite --limite 300 ;;
+    essai "plein écran : F et le bouton mêlés" tests/e2e/plein.mjs $S/saison3 4 --suite --limite 300
+    essai "saison 6 : résumés sautés, souvenirs gardés" tests/e2e/resumes.mjs $S/saison6 49918 13 12 6:apres
+    essai "saisons 7 et 8" tests/e2e/resumes.mjs $S/saison7 54789 21 13:apres ;;
   c)
     essai "clavier après l'épisode suivant, plein écran" tests/e2e/touches.mjs $S/saison3 1 1392 --plein
     essai "saison suivante, sans rien toucher" tests/e2e/saison.mjs $S/saison3 25 1392 --plein

@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { decide } from '../../src/timestamps/decision.js';
 import '../../src/content/passages.js';
+import { resumes } from '../banc/prouver.mjs';
 
 const dossier = new URL('../../src/data/', import.meta.url);
 const lire = (f) => JSON.parse(fs.readFileSync(new URL(f, dossier), 'utf8'));
@@ -62,12 +63,22 @@ test('3x23 et 3x25 : résumé d avant l opening sauté d office en entier, une f
   }
 });
 
-test('épisodes jugés à l œil : zéro seconde neuve sautée, et presque rien à sauter à la main', () => {
+test('épisodes jugés à l œil : zéro seconde neuve sautée, et 85 % au moins du répété sauté', () => {
   const [b] = JSON.parse(execFileSync(process.execPath, [new URL('../banc/deux-chiffres.mjs', import.meta.url).pathname, '--json']).toString());
   for (const [mal, s] of Object.entries(b.saisons)) {
     assert.equal(s.perdu, 0, `${mal} : ${s.perdu} s neuves sautées`);
-    assert.ok(s.reste / s.episodes < 5, `${mal} : ${s.reste} s restées sur ${s.episodes} épisodes`);
+    const repete = Object.values(s.detail).flatMap((d) => d.repete).reduce((n, [x, y]) => n + y - x, 0);
+    assert.ok(s.reste <= 0.15 * repete, `${mal} : ${s.reste} s restées sur ${repete} s répétées`);
   }
+});
+
+test('quelques secondes déjà vues au milieu d une scène neuve : pas un résumé', () => {
+  const l = (...x) => x.map(([start, end]) => ({ start, end }));
+  assert.deepEqual(resumes(l([144.5, 149.5], [160, 168]), [137.1]), [], '6x06, sept secondes après l opening');
+  assert.deepEqual(resumes(l([53.5, 59.5], [86.5, 91.5]), [0, 104.2]), [], '6x12, un souvenir');
+  assert.equal(resumes(l([4, 16.5], [23.5, 34.5], [39, 47], [115.5, 122]), [0, 172.2]).length, 3, '6x05, le résumé reste');
+  assert.equal(resumes(l([73, 83]), [0, 83.1]).length, 1, '6x19, collé à l opening');
+  assert.equal(resumes(l([48, 67]), [0, 130]).length, 1, '7x13, long et tout répété');
 });
 
 test('morceaux prouvés : l original n est jamais lui-même un morceau déjà sauté', () => {

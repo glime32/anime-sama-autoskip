@@ -21,7 +21,9 @@ const REGLE = {
   trouSuivi: 120, // demi-secondes au plus pour un trou dont chaque image est vérifiée au décalage de ses bords
   lancee: 7,      // demi-secondes au plus entre deux repères parlés d'une même lecture
   court: 5,       // secondes en dessous desquelles un morceau ne vaut pas un saut
-  suite: 15       // secondes au plus entre l'opening et un résumé, ou entre deux de ses morceaux
+  suite: 15,      // secondes au plus entre l'opening et un résumé, ou entre deux de ses morceaux
+  bord: 5,        // secondes au plus pour toucher le début, l'opening ou le logo
+  seul: 15        // secondes répétées en dessous desquelles un morceau isolé n'est pas un résumé
 };
 
 const garde = new Map();
@@ -200,10 +202,11 @@ export function juger(ep, sources, de, a) {
     const o = sources[c.q];
     r.mots = motsAutres(ici, o, c.g, 3);
     if (ici.length >= REGLE.encre) r.dite = { mots: r.mots, ep: o.n, at: r.at };
-    if (ici.length >= REGLE.encre && r.mots > REGLE.mots) {
+    // Deux longues phrases sans rapport se ressemblent déjà à 0,26 (7x03) : la vraie est peut-être dite ailleurs
+    if (ici.length >= REGLE.encre && r.mots > REGLE.dite) {
       // La même phrase reste plusieurs images à l'écran : on ne la cherche qu'une fois
       if (!cherchee || Math.max(absentes(ici, cherchee.l), absentes(cherchee.l, ici)) > 0.15) cherchee = { l: ici, dite: dejaDite(ici, sources) };
-      r.dite = cherchee.dite;
+      if (cherchee.dite.mots < r.mots) r.dite = cherchee.dite;
       if (r.dite.mots <= REGLE.dite) r.mots = r.dite.mots;
     }
     r.son = ecartSon(ep, Math.round((f / 2 - 0.75) * FP_FPS), o, Math.round((c.g / 2 - 0.75) * FP_FPS));
@@ -215,7 +218,7 @@ export function juger(ep, sources, de, a) {
   for (const c of cases) {
     // Trois mots se ressemblent toujours : il faut une vraie phrase
     if (c.preuve || !c.dite || c.dite.mots > REGLE.mots || c.encre < REGLE.phrase) continue;
-    const voisine = (x) => x !== c && x.dite && x.dite.mots <= REGLE.dite && Math.abs(x.t - c.t) <= 12 && x.dite.ep === c.dite.ep && Math.abs(x.dite.at - c.dite.at) <= 20;
+    const voisine = (x) => x !== c && x.dite && x.dite.mots <= REGLE.dite && Math.abs(x.t - c.t) <= 12 && x.dite.ep === c.dite.ep && Math.abs(x.dite.at - x.t - (c.dite.at - c.t)) <= 4;
     if (cases.some(voisine)) Object.assign(c, { mots: c.dite.mots, preuve: 'sous-titres' });
   }
   // Même décalage avant et après un trou : l'original a sans doute continué. On le vérifie image par image, à ce décalage-là.
@@ -295,6 +298,22 @@ export function morceaux(cases) {
   return l;
 }
 
+// Quelques secondes déjà vues au milieu d'une scène neuve ne sont pas un résumé : la même histoire vue par un autre (6x06), un
+// souvenir (6x12). Les sauter hacherait la scène. Un résumé touche le bord de l'épisode, de l'opening ou du logo, ou il est
+// long et presque tout y est répété.
+export function resumes(l, bords) {
+  const groupes = [];
+  for (const m of l) {
+    const g = groupes.at(-1);
+    if (g && m.start - g.at(-1).end <= REGLE.suite) g.push(m); else groupes.push([m]);
+  }
+  return groupes.filter((g) => {
+    const [de, a] = [g[0].start, g.at(-1).end];
+    const repete = g.reduce((n, m) => n + m.end - m.start, 0);
+    return bords.some((b) => Math.abs(de - b) <= REGLE.bord || Math.abs(a - b) <= REGLE.bord) || (repete >= REGLE.seul && repete >= 0.6 * (a - de));
+  }).flat();
+}
+
 // L'original d'un morceau est parfois lui-même une répétition, déjà sautée : c'est la toute première fois qui compte pour
 // savoir s'il l'a vue
 export function premier(saison, from) {
@@ -315,7 +334,14 @@ export function episodeEntier(dossier, n, saison, { fin = 240 } = {}) {
   const replay = oeil ? juger(ep, [ep], oeil.end, oeil.end + 40).map((c) => (c.at < oeil.start - 60 || c.at >= oeil.start ? { ...c, image: false, preuve: null } : c)) : [];
   // Un résumé suit l'opening ou l'eyecatch de près ; plus loin dans l'histoire, une image déjà vue est un souvenir
   const deSuite = (l, bord) => { const out = []; let fin_ = bord; for (const m of l) { if (m.start - fin_ > REGLE.suite) break; out.push(m); fin_ = m.end; } return out; };
-  return { cases: { start, afterOp, replay }, repeats: { start: morceaux(start), afterOp: op ? deSuite(morceaux(afterOp), op.end) : [], replay: oeil ? deSuite(morceaux(replay), oeil.end) : [] } };
+  return {
+    cases: { start, afterOp, replay },
+    repeats: {
+      start: resumes(morceaux(start), op ? [0, op.start] : [0]),
+      afterOp: op ? resumes(deSuite(morceaux(afterOp), op.end), [op.end]) : [],
+      replay: oeil ? resumes(deSuite(morceaux(replay), oeil.end), [oeil.end]) : []
+    }
+  };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

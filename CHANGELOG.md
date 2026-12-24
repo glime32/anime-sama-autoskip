@@ -1,5 +1,17 @@
 # Journal
 
+## 2.7.2 · Saisons 6 à 8 · 24/12/2026
+
+### Nouveau
+- My Hero Academia, saisons 6 à 8 : résumés sautés d'office dans 31 épisodes (17 en saison 6, 13 en saison 7, 1 en saison 8), avant l'opening et aussi après (6x11, 6x13, 7x07, 7x13). Douze épisodes jugés à l'œil : 671 s à sauter à la main avant, 55 s maintenant, 0 s neuve sautée.
+
+### Corrigé
+- Quelques secondes déjà vues au milieu d'une scène neuve ne sont plus prises pour un résumé : la même histoire vue par un autre (6x06), un souvenir raconté (6x12). 5x17, déjà en service, coupait ainsi 9 s au milieu d'un récit neuf. Un résumé touche le bord de l'épisode, de l'opening ou du logo, ou il est long et presque tout y est répété.
+- Deux longues phrases sans rapport se ressemblent parfois assez pour passer l'une pour l'autre. La règle cherche maintenant où la phrase a vraiment été dite.
+
+### Banc
+- tests/banc/phrases.mjs : chaque phrase sautée à côté de l'endroit où elle a été dite. Les 731 phrases sautées des saisons 4 à 8 ont été relues.
+
 ## 2.7.1 · Filler sur tous les animes · 24/12/2026
 
 ### Nouveau

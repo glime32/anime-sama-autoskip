@@ -4,7 +4,8 @@
 // Cas : 3            épisode 3, du début jusqu'après l'opening
 //       3:s:45       pareil, avec la touche S à 45 s
 //       5:fleche     deux flèches droites juste avant l'opening
-//       6:apres      le résumé qui suit l'opening, en partant juste avant lui
+//       6:apres      le résumé qui suit l'opening, en partant juste avant lui ; s'il n'y en a pas, les 35 s d'après
+// Dans l'ordre : un épisode joué à moitié ne compte plus comme vu, et le résumé du suivant reste alors à l'écran.
 import fs from 'node:fs';
 import path from 'node:path';
 import { attendre, ouvrirHelium } from '../banc/helium.mjs';
@@ -70,7 +71,8 @@ try {
     }
     if (!l) { console.log(`${ep} : lecteur muet`); rates++; continue; }
     // D'où l'on part : juste avant ce qu'on veut voir, pour ne pas jouer quatre minutes d'épisode
-    const depart = geste === 'fleche' ? f.op.start - 7 : geste === 'apres' ? repete.find(([a]) => a > f.op.end - 1)[0] - 6 : 0;
+    const suite = repete.find(([a]) => a > f.op.end - 1);
+    const depart = geste === 'fleche' ? f.op.start - 7 : geste === 'apres' ? (suite ? suite[0] : f.op.end) - 6 : 0;
     if (depart) {
       await js(l, `document.querySelector('video').currentTime = ${depart}`);
       await attendre(2500);
@@ -80,7 +82,7 @@ try {
     await js(page, `document.getElementById('playerDF').focus()`);
     await js(l, `document.querySelector('.jwplayer, .video-js, video')?.focus()`);
     // Un résumé peut aussi suivre l'opening
-    const bout = Math.max(f.op.end, ...repete.map(([, b]) => b));
+    const bout = Math.max(f.op.end + (geste === 'apres' && !suite ? 35 : 0), ...repete.map(([, b]) => b));
     const but = bout + 4;
     const boutons = [];
     let fait = false;
