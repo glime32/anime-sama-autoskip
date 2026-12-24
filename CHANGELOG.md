@@ -1,5 +1,11 @@
 # Journal
 
+## 2.6.9 · Saison 4 entière · 24/12/2026
+
+- Résumés de 4x14 et 4x22 sautés aussi, celui de 4x07 presque en entier. Une phrase remontée sur d'autres images, ou reformulée d'un mot, compte comme déjà dite.
+- Le bouton « Passer le résumé » couvre toute la zone du résumé, même quand seuls des morceaux sont prouvés.
+- Banc : dix épisodes de la saison 4. À sauter à la main : 430 s avant, 25 s maintenant. Scène neuve sautée : 0 s. Le 4x22 n'avait servi à aucun réglage : tout ce qui est répété est sauté, son dialogue neuf est gardé.
+
 ## 2.6.8 · Résumés de la saison 4 · 24/12/2026
 
 - My Hero Academia, saison 4 : les résumés de 4x03, 4x07, 4x10, 4x12, 4x15, 4x16 et 4x19 sont sautés d'office. Une seule règle pour tous : l'image est déjà passée dans un épisode d'avant, et ce qu'on y dit a déjà été dit (même son ou mêmes sous-titres). Une narration neuve posée sur de vieilles images reste montrée.

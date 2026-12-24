@@ -55,7 +55,7 @@ for (const d of dossiers) {
       s.episodes++;
       s.reste += total(reste);
       s.perdu += total(perdu);
-      s.detail[n] = { reste, perdu, vrai, saute, duree: m.duration };
+      s.detail[n] = { reste, perdu, vrai, saute, repete, duree: m.duration };
       if (args.includes('--detail') && total(reste) + total(perdu) > 0) console.log(`  ${bilan.version} ${mal} e${n} | resté ${total(reste).toFixed(1)} s ${reste.filter(([a, b]) => b - a > 0.6).map(([a, b]) => `${mn(a)}→${mn(b)}`).join(', ')} | perdu ${total(perdu).toFixed(1)} s ${perdu.filter(([a, b]) => b - a > 0.6).map(([a, b]) => `${mn(a)}→${mn(b)}`).join(', ')}`);
     }
     bilan.saisons[mal] = s;

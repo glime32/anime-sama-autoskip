@@ -69,7 +69,13 @@ export function decide({ found, base: told, duration }) {
 
   // Résumé du début
   let recap = null;
-  const seenStart = found.recaps?.start;
+  // Les morceaux prouvés disent aussi où est le résumé : entre eux, le bouton
+  const around = (zone) => {
+    const [seen, proven] = [found.recaps?.[zone], found.repeats?.[zone]];
+    if (!proven?.length) return seen;
+    return { seen: 0, ...seen, start: Math.min(seen?.start ?? Infinity, proven[0].start), end: Math.max(seen?.end ?? 0, proven.at(-1).end) };
+  };
+  const seenStart = around('start');
   const baseStart = b(base.recap);
   if (baseStart && (!opening || baseStart.start < opening.start)) {
     const end = opening ? Math.min(baseStart.end, opening.start) : baseStart.end;
@@ -86,7 +92,7 @@ export function decide({ found, base: told, duration }) {
   // Résumé juste après l'opening
   let postOpRecap = null;
   if (opening) {
-    const seenAfter = found.recaps?.afterOp;
+    const seenAfter = around('afterOp');
     const baseAfter = b(base.postOpRecap);
     const ends = [seenAfter?.end, baseAfter && near(baseAfter.start, opening.end, 6) ? baseAfter.end : null].filter(Boolean);
     if (ends.length && Math.max(...ends) - opening.end >= 6) {

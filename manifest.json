@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Anime-Sama AutoSkip",
-  "version": "2.6.8",
+  "version": "2.6.9",
   "update_url": "https://raw.githubusercontent.com/glime32/anime-sama-autoskip/main/update.xml",
   "description": "Skip automatique précis des résumés, openings et endings sur Anime-Sama, protection post-générique et préchargement d'épisodes (optimisé pour My Hero Academia).",
   "icons": {

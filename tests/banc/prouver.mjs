@@ -17,7 +17,7 @@ const REGLE = {
   dite: 0.15,     // pareil, pour une phrase cherchée partout : parmi mille phrases, une ressemble toujours un peu
   son: 0.3,       // part de bits différents sur 2 s
   trou: 2,        // demi-secondes ratées tolérées entre deux sûres : trop court pour une phrase
-  trouSuivi: 24,  // demi-secondes au plus pour un trou vérifié au décalage de ses bords
+  trouSuivi: 120, // demi-secondes au plus pour un trou dont chaque image est vérifiée au décalage de ses bords
   lancee: 7,      // demi-secondes au plus entre deux repères parlés d'une même lecture
   court: 5,       // secondes en dessous desquelles un morceau ne vaut pas un saut
   suite: 15       // secondes au plus entre l'opening et un résumé, ou entre deux de ses morceaux
@@ -82,19 +82,21 @@ function phrases(o) {
     const l = o.lettres(f);
     if (l.length < REGLE.encre) continue;
     if (derniere.length && absentes(l, derniere) <= 0.2 && absentes(derniere, l) <= 0.2) continue;
-    o.phrases.push(l);
+    o.phrases.push({ l, at: f / 2 });
     derniere = l;
   }
   return o.phrases;
 }
 // Un résumé remonte souvent les phrases d'avant sur d'autres images : il suffit qu'elles aient été dites
 export function dejaDite(ici, sources) {
-  let mieux = 1;
-  for (const o of sources) for (const la of phrases(o)) {
+  const mieux = { mots: 1, ep: null, at: 0 };
+  for (const o of sources) for (const { l: la, at } of phrases(o)) {
     if (Math.min(la.length, ici.length) < 0.6 * Math.max(la.length, ici.length)) continue;
     const a = absentes(ici, la);
-    if (a < mieux) mieux = Math.min(mieux, Math.max(a, absentes(la, ici)));
-    if (mieux < 0.1) return mieux;
+    if (a >= mieux.mots) continue;
+    const mots = Math.max(a, absentes(la, ici));
+    if (mots < mieux.mots) Object.assign(mieux, { mots, ep: o.n, at });
+    if (mots < 0.1) return mieux;
   }
   return mieux;
 }
@@ -190,16 +192,24 @@ export function juger(ep, sources, de, a) {
     if (!r.image) return r;
     const o = sources[c.q];
     r.mots = motsAutres(ici, o, c.g, 3);
+    if (ici.length >= REGLE.encre) r.dite = { mots: r.mots, ep: o.n, at: r.at };
     if (ici.length >= REGLE.encre && r.mots > REGLE.mots) {
       // La même phrase reste plusieurs images à l'écran : on ne la cherche qu'une fois
-      if (!cherchee || Math.max(absentes(ici, cherchee.l), absentes(cherchee.l, ici)) > 0.15) cherchee = { l: ici, mots: dejaDite(ici, sources) };
-      if (cherchee.mots <= REGLE.dite) r.mots = cherchee.mots;
+      if (!cherchee || Math.max(absentes(ici, cherchee.l), absentes(cherchee.l, ici)) > 0.15) cherchee = { l: ici, dite: dejaDite(ici, sources) };
+      r.dite = cherchee.dite;
+      if (r.dite.mots <= REGLE.dite) r.mots = r.dite.mots;
     }
     r.son = ecartSon(ep, Math.round((f / 2 - 0.75) * FP_FPS), o, Math.round((c.g / 2 - 0.75) * FP_FPS));
     // Une image seulement proche ne prouve rien seule : il lui faut les mots ou le son
     r.preuve = r.son <= REGLE.son ? 'son' : ici.length < REGLE.encre ? (c.s >= REGLE.image ? 'personne ne parle' : null) : r.mots <= REGLE.mots ? 'sous-titres' : null;
     return r;
   });
+  // Une phrase presque pareille (« L'autre jour » pour « Puis l'autre jour ») compte si elle tombe là où ses voisines ont été dites
+  for (const c of cases) {
+    if (c.preuve || !c.dite || c.dite.mots > REGLE.mots) continue;
+    const voisine = (x) => x !== c && x.dite && x.dite.mots <= REGLE.dite && Math.abs(x.t - c.t) <= 12 && x.dite.ep === c.dite.ep && Math.abs(x.dite.at - c.dite.at) <= 20;
+    if (cases.some(voisine)) Object.assign(c, { mots: c.dite.mots, preuve: 'sous-titres' });
+  }
   // Même décalage avant et après un trou : l'original a sans doute continué. On le vérifie image par image, à ce décalage-là.
   // D'abord entre deux instants sûrs, puis entre deux instants où l'on parle : une image arrêtée, muette, trompe facilement.
   const parlee = (c) => c.preuve === 'son' || c.preuve === 'sous-titres';
