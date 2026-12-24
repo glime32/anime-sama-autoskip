@@ -15,7 +15,8 @@ export function version(etiquette) {
 }
 
 // autres : scripts d'autres extensions dans la même page, chacun dans son monde ({ code, chrome })
-export function ouvrirTheatre({ lire = version(null), obeit = () => true, duree = 1430, delaiSaut = 300, nom = '', autres = [] } = {}) {
+// chrome : ce que l'extension donne à ce script ; versPage : reçoit ce qu'il dit à la page (navigateur.mjs)
+export function ouvrirTheatre({ lire = version(null), obeit = () => true, duree = 1430, delaiSaut = 300, nom = '', autres = [], chrome, versPage } = {}) {
   let horloge = 1000;
   let numero = 0;
   const minuteurs = new Map();
@@ -29,6 +30,7 @@ export function ouvrirTheatre({ lire = version(null), obeit = () => true, duree 
     get buffered() { return { length: 1, start: () => Math.max(0, this.temps - 30), end: () => Math.min(duree, this.temps + 40) }; }
     get currentTime() { return this.temps; }
     set currentTime(t) { deplacer(t); }
+    contains() { return true; }
     play() { if (this.paused) { this.paused = false; evt('play'); evt('playing'); } return Promise.resolve(); }
     pause() { if (!this.paused) { this.paused = true; evt('pause'); } }
   })();
@@ -47,7 +49,7 @@ export function ouvrirTheatre({ lire = version(null), obeit = () => true, duree 
 
   const recu = [];
   const sauts = [];
-  const haut = { postMessage: (m) => recu.push({ a: Math.round(video.temps * 10) / 10, ...m }) };
+  const haut = { postMessage: (m) => { recu.push({ a: Math.round(video.temps * 10) / 10, ...m }); versPage?.(m); } };
   const versMain = (m) => {
     if (m?.dir !== 'to-main') return;
     if (m.action === 'SEEK') {
@@ -56,6 +58,7 @@ export function ouvrirTheatre({ lire = version(null), obeit = () => true, duree 
     }
     if (m.action === 'PLAY') video.play();
     if (m.action === 'PAUSE') video.pause();
+    if (m.action === 'SET_VOLUME' && Number.isFinite(m.payload.volume)) video.volume = m.payload.volume;
   };
 
   Object.assign(doc, {
@@ -74,22 +77,24 @@ export function ouvrirTheatre({ lire = version(null), obeit = () => true, duree 
       MutationObserver: class { observe() {} disconnect() {} },
       navigator: { onLine: true },
       location: { ancestorOrigins: ['https://anime-sama.tv'], href: 'https://lecteur.test/embed', origin: 'https://lecteur.test', hostname: 'lecteur.test', protocol: 'https:' },
-      addEventListener: fen.addEventListener.bind(fen), postMessage: (m) => versMain(m), top: haut, name: nom, ...plus
+      addEventListener: fen.addEventListener.bind(fen), postMessage: (m) => versMain(m), top: haut, ...plus
     });
+    // Le nom du cadre est à lui, pas à un script : un script remis plus tard lit ce que l'ancien y a laissé
+    Object.defineProperty(c, 'name', { get: () => nom, set: (v) => { nom = String(v); } });
     c.window = c;
     return c;
   };
   const journal = [];
   const ecrire = (e, d) => journal.push({ e, ...d });
-  for (const { code, chrome } of autres) vm.runInContext(code, monde({ chrome }));
-  const contexte = monde({ journal: { noter: ecrire, alerte: ecrire, erreur: ecrire } });
-  const charger = (c) => {
+  for (const x of autres) vm.runInContext(x.code, monde({ chrome: x.chrome }));
+  const contexte = monde({ chrome, journal: { noter: ecrire, alerte: ecrire, erreur: ecrire } });
+  const charger = (c, lire) => {
     for (const f of ['src/content/passages.js', 'src/content/viewing.js', 'src/content/player-controller.js']) {
       const code = lire(f);
       if (code) vm.runInContext(code, c, { filename: f });
     }
   };
-  charger(contexte);
+  charger(contexte, lire);
 
   const ordre = (command, payload) => {
     const e = new Event('message');
@@ -124,9 +129,9 @@ export function ouvrirTheatre({ lire = version(null), obeit = () => true, duree 
 
   return {
     // Une mise à jour : l'extension remet ses scripts dans la page ouverte, et l'ancien n'a plus le droit d'écrire
-    remplacer() {
+    remplacer(neuf = {}) {
       vm.runInContext('journal = undefined', contexte);
-      charger(monde({ journal: { noter: ecrire, alerte: ecrire, erreur: ecrire } }));
+      charger(monde({ chrome: neuf.chrome, journal: { noter: ecrire, alerte: ecrire, erreur: ecrire } }), neuf.lire || lire);
     },
     dire, dit: (event) => recu.filter((m) => m.event === event), video, ordre, avancer, sauts, journal, evt, recu,
     // Un vrai appui de lui dans le lecteur

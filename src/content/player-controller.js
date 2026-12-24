@@ -79,6 +79,30 @@
     globalThis.journal?.[level](event, lineOf(detail));
   }
 
+  // --- personne pour donner les passages : le script de la page est d'avant une mise à jour, ou sa demande s'est perdue
+
+  // Le script de fond regarde si la page a le bon script, et le remet s'il faut
+  const callPage = () => { try { chrome.runtime.sendMessage({ type: 'AS_PLAYER_HERE' }).catch(() => {}); } catch {} };
+  // Chaque épisode mesuré a au moins un générique
+  const bare = (ts) => !ts || Boolean(ts.meta?.measured && !ts.opening && !ts.ending);
+  const ASK_AGAIN = [0, 2, 5, 10, 20, 40, 90, 240];
+  let missing = { since: 0, asked: 0, grace: 5 };
+  function watchPassages() {
+    if (preloading || !configured || !state.settings?.enabled || !video || video.paused || !(video.duration > 300)) return;
+    const now = performance.now();
+    if (!bare(state.timestamps)) {
+      if (missing.asked) log('passages_retrouves', { ms: Math.round(now - missing.since), essais: missing.asked });
+      missing = { since: 0, asked: 0, grace: 5 };
+      return;
+    }
+    missing.since ||= now;
+    if (missing.asked >= ASK_AGAIN.length || now - missing.since < (missing.grace + ASK_AGAIN[missing.asked]) * 1000) return;
+    if (!missing.asked) log('sans_passages', { mesuree: Boolean(state.timestamps), en_lecture: true }, 'alerte');
+    missing.asked++;
+    callPage();
+    toHost('NEED_PASSAGES', { duration: video.duration });
+  }
+
   // --- vidéo
 
   function bufferedEnd() {
@@ -154,8 +178,16 @@
     return false;
   };
 
+  // Remis dans une page déjà en lecture : l'ancien script, coupé, n'a pas pu retenir le son qu'il a réglé depuis
+  let keepsSound = !preloading && document.querySelector('video')?.currentTime > 1;
   function applyPrefs() {
     if (preloading || !state.playerPrefs || !state.settings) return;
+    if (keepsSound && video) {
+      keepsSound = false;
+      const his = { volume: Math.round(video.volume * 1000) / 1000, muted: Boolean(video.muted) };
+      state.playerPrefs = { ...state.playerPrefs, ...his };
+      toHost('VOLUME_CHANGED', his);
+    }
     if (!quiet && state.settings.preserveVolume && typeof state.playerPrefs.volume === 'number') {
       settingVolume = true;
       toMain('SET_VOLUME', { volume: state.playerPrefs.volume, muted: Boolean(state.playerPrefs.muted) });
@@ -439,6 +471,7 @@
     own = null;
     described = '';
     waitingSince = 0;
+    missing = { since: 0, asked: 0, grace: 5 };
     warmed.clear();
     refresh(true);
   }
@@ -785,6 +818,9 @@
 
   const orders = {
     INIT_CONFIG(p) {
+      // La page ne donne un point de départ qu'à un lecteur caché : sans lui, celui-ci est à l'écran, quoi que dise son nom.
+      // Remis dans un lecteur déjà affiché, ce script le ramènerait sinon à zéro.
+      if (typeof p?.preloadTargetStart !== 'number') preloading = false;
       newEpisode(typeof p?.episodeIndex === 'number' ? p.episodeIndex : null);
       if (p?.autoTransitioned) forgetResume();
       take(p);
@@ -798,6 +834,8 @@
       refresh();
       findVideo();
       if (preloading) {
+        // Préparé à nu : la page a encore le temps d'être remise à jour avant la fin de l'épisode en cours
+        if (!state.timestamps) callPage();
         applyQuality();
         drivePreload();
         startPreloadClock();
@@ -853,6 +891,8 @@
       take(p);
       if (typeof p?.preloadTargetStart === 'number') state.preloadTargetStart = p.preloadTargetStart;
       startOver();
+      missing.grace = 0;
+      later(callPage, 3000);
       forgetResume();
       configureMain({ hostIsFullscreen: Boolean(p?.hostIsFullscreen) });
 
@@ -930,7 +970,10 @@
 
   listen(window, 'message', (ev) => {
     if (ev.source !== window.top || ev.data?.channel !== HOST_CH) return;
-    if (['INIT_CONFIG', 'UPDATE_TIMESTAMPS', 'ACTIVATE_PRELOADED'].includes(ev.data.command)) configured = true;
+    if (['INIT_CONFIG', 'UPDATE_TIMESTAMPS', 'ACTIVATE_PRELOADED'].includes(ev.data.command)) {
+      if (!configured && !preloading) later(callPage, 3000);
+      configured = true;
+    }
     orders[ev.data.command]?.(ev.data.payload);
   });
 
@@ -953,7 +996,7 @@
     }
   });
   mo.observe(document.documentElement, { childList: true, subtree: true });
-  every(watchLife, 1000);
+  every(() => { watchLife(); watchPassages(); }, 1000);
   listen(window, 'pagehide', () => mo.disconnect());
 
   findVideo();

@@ -8,6 +8,7 @@
 #   fixe.sh --arreter NOM                arrête ce travail-là et ce qu'il a lancé
 #   fixe.sh --prendre CHEMIN DESTINATION rapporte un fichier ou un dossier
 # ~/.config/autoskip/fixe donne l'autre PC : hote=nom@adresse et cle=chemin de la clé ssh
+[ ! -e "$HOME/.local/state/fixe/rien-envoyer" ] || { echo "PC fixe en pause, à sa demande" >&2; exit 1; }
 . "${XDG_CONFIG_HOME:-$HOME/.config}/autoskip/fixe" || { echo "pas de ~/.config/autoskip/fixe" >&2; exit 1; }
 ssh="ssh -o BatchMode=yes -o ConnectTimeout=5 -o ControlMaster=auto -o ControlPath=$HOME/.ssh/sockets/banc-%C -o ControlPersist=120 -i $cle"
 la_bas() { printf 'cd ~/banc-autoskip/projet && %s\n' "$1" | $ssh "$hote" sh; }

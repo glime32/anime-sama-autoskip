@@ -1,5 +1,18 @@
 # Journal
 
+## 2.7.4 · Plus jamais « Recharger » · 25/12/2026
+
+### Corrigé
+- Page ouverte pendant une mise à jour : l'épisode d'après partait sans un seul passage (4x9, 24/12). Un onglet gelé par le navigateur ne recevait jamais le script neuf, et retenait ceux d'après. Chaque onglet est maintenant servi à part, puis à l'alarme de cinq minutes, ou dès que son lecteur suivant s'annonce. La vidéo ne s'arrête pas, et le son réglé entre-temps est gardé.
+- Page impossible à reprendre : elle se recharge seule au changement d'épisode, sur le suivant, avec le même lecteur, le plein écran et le son. Le bouton « Recharger » n'existe plus.
+- Un épisode préparé sans fiche ne prend plus celle de l'épisode d'avant.
+
+### Nouveau
+- Un épisode qui joue sans un seul passage alors que personne n'a répondu, ou que sa saison est mesurée : alerte au journal (sans_passages), et nouvel essai tout de suite, puis de plus en plus espacé.
+
+### Banc
+- tests/unit/navigateur.mjs : la page, ses lecteurs et le script de fond ensemble, dans node, avec un onglet gelé et une mise à jour. Pas encore essayé dans un vrai navigateur (tests/e2e/maj.mjs).
+
 ## 2.7.3 · Fiche d'un autre montage · 24/12/2026
 
 ### Nouveau

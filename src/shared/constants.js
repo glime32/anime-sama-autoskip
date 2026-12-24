@@ -71,6 +71,8 @@ export const MSG = Object.freeze({
   GET_TAB_STATUS: 'AS_GET_TAB_STATUS',
   UPDATE_TAB_STATUS: 'AS_UPDATE_TAB_STATUS',
   PING_TAB_STATUS: 'AS_PING_TAB_STATUS',
+  // Un lecteur : « ma page a-t-elle le bon script ? »
+  PLAYER_HERE: 'AS_PLAYER_HERE',
   TRIGGER_ACTION: 'AS_TRIGGER_ACTION',
   CLEAR_CACHE: 'AS_CLEAR_CACHE'
 });

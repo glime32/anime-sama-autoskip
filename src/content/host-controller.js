@@ -127,10 +127,11 @@
     });
   }
 
+  // Coupé de l'extension par une mise à jour. Le script de fond remet le neuf dans la page (renew.js) ; d'ici là, l'épisode
+  // en cours garde ses passages, et rien ne lui est demandé.
+  const orphan = () => contextInvalidated || !chrome.runtime?.id;
   function markContextInvalidated() {
-    if (contextInvalidated) return;
     contextInvalidated = true;
-    updateStatusChip();
   }
 
   function sendRuntime(msg) {
@@ -277,17 +278,6 @@
     if (!statusChipEl) return;
     const dot = statusChipEl.querySelector('.as-dot');
     const txt = statusChipEl.querySelector('.as-chip-text');
-    if (contextInvalidated) {
-      dot.dataset.state = 'off';
-      txt.innerHTML = '';
-      const reloadBtn = document.createElement('button');
-      reloadBtn.type = 'button';
-      reloadBtn.className = 'as-chip-fs';
-      reloadBtn.textContent = 'AutoSkip mis à jour · Recharger';
-      reloadBtn.addEventListener('click', () => location.reload());
-      txt.appendChild(reloadBtn);
-      return;
-    }
     if (settings && settings.enabled === false) {
       dot.dataset.state = 'off';
       txt.textContent = 'AutoSkip en pause';
@@ -791,7 +781,7 @@
     const container = getPlayerContainer();
     if (!container) return;
 
-    if (preloadState) return;
+    if (preloadState || life.signal.aborted) return;
     if (tries.includes(resolved.playerIndex)) resolved.url = fresh(resolved.url);
     const iframe = addHiddenFrame(resolved.url);
     preloadState = {
@@ -858,7 +848,8 @@
     const descTitle = pre.descriptor?.title || currentDescriptor?.title || snapshot.title || '';
     const seasonPrefix = pre.descriptor?.season ? `S${pre.descriptor.season} · ` : '';
 
-    currentDescriptor = pre.descriptor || currentDescriptor;
+    // Un secours reste le même épisode ; la suite, jamais : sans fiche, elle n'en a pas, plutôt que celle d'avant
+    currentDescriptor = pre.descriptor || (pre.rescue ? currentDescriptor : null);
     currentTimestamps = pre.timestamps || null;
     activeFrameId = pre.frameId;
     outgoingIframeEl = null;
@@ -930,7 +921,13 @@
 
   // pick : le lecteur SD qu'il vient d'accepter pour la suite
   async function advanceToNextEpisode(pick = -1) {
-    if (!snapshot || advanceInProgress) return;
+    if (!snapshot || advanceInProgress || life.signal.aborted) return;
+    // Toujours pas remplacé : la suite partirait sans un seul passage. La page se recharge, déjà sur l'épisode suivant.
+    if (orphan()) {
+      if (snapshot.hasNextEpisode) leaveTo(location.href, { episodeIndex: snapshot.episodeIndex + 1, player: snapshot.playerName });
+      else if (settings?.autoNextSeason && snapshot.nextSeason?.url) openNextSeason();
+      return;
+    }
     advanceInProgress = true;
     hideSkipPrompt();
 
@@ -998,14 +995,17 @@
 
   const HANDOVER = 'as_suite';
   let startUntil = 0;
-  function openNextSeason() {
-    const target = new URL(snapshot.nextSeason.url, location.href);
+  const openNextSeason = () => leaveTo(snapshot.nextSeason.url);
+  function leaveTo(href, order = {}) {
+    const target = new URL(href, location.href);
     destroyPreloader();
     say('nouvelle_page', { plein_ecran: isHostFullscreen() });
+    const { volume, muted } = playerPrefs || {};
     try {
-      sessionStorage.setItem(HANDOVER, JSON.stringify({ path: target.pathname, when: Date.now(), fullscreen: isHostFullscreen() }));
+      sessionStorage.setItem(HANDOVER, JSON.stringify({ path: target.pathname, when: Date.now(), fullscreen: isHostFullscreen(), volume, muted, ...order }));
     } catch {}
-    location.href = target.href;
+    if (target.pathname === location.pathname) location.reload();
+    else location.href = target.href;
   }
   function takeHandover() {
     let order = null;
@@ -1198,10 +1198,13 @@
       });
       scheduleSeasonLocalPrefetch();
       prepareNeighbours();
-    } else {
-      currentDescriptor = resp?.descriptor || null;
-      currentTimestamps = null;
+    } else if (resp?.reason === 'unrecognized_page') {
+      // Rien à attendre pour cette page : ce n'est pas un silence
+      currentDescriptor = null;
+      currentTimestamps = { intermissions: [], meta: {} };
+      sendToActiveIframe('UPDATE_TIMESTAMPS', { episodeIndex: targetEpIdx, timestamps: currentTimestamps });
     }
+    // Pas de réponse : ce qu'on savait de cet épisode reste bon
     publishTabStatus();
   }
 
@@ -1492,8 +1495,14 @@
             type: MSG.SAVE_PLAYER_PREFS,
             prefs: { volume: payload.volume, muted: Boolean(payload.muted) }
           });
-          if (resp?.prefs) playerPrefs = resp.prefs;
+          playerPrefs = resp?.prefs || { ...playerPrefs, volume: payload.volume, muted: Boolean(payload.muted) };
         }
+        break;
+      }
+
+      // Le lecteur joue sans un seul passage
+      case 'NEED_PASSAGES': {
+        await loadTimestampsForCurrent(payload?.duration || lastKnownDuration);
         break;
       }
 
@@ -1544,7 +1553,7 @@
 
   // Listen to settings updates & popup commands from Service Worker
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (!msg?.type) return false;
+    if (!msg?.type || life.signal.aborted) return false;
     if (msg.type === MSG.SAVE_SETTINGS && msg.settings) {
       settings = msg.settings;
       sendToIframe(getActiveIframe(), 'UPDATE_SETTINGS', { settings });
@@ -1614,16 +1623,24 @@
     // Wait for Anime-Sama's async account/history restore (window.asHisto.pret) so we read
     // the actual saved episode instead of transient index 0 (Episode 1)!
     const first = await callMain('WAIT_PAGE_READY');
-    if (order && first?.ready && first.episodeIndex !== 0) await callMain('GO_TO', { episodeIndex: 0 });
+    if (order && settings.preserveVolume && Number.isFinite(order.volume)) {
+      playerPrefs = (await sendRuntime({ type: MSG.SAVE_PLAYER_PREFS, prefs: { volume: order.volume, muted: Boolean(order.muted) } }))?.prefs || playerPrefs;
+    }
+    const wanted = order?.episodeIndex || 0;
+    if (wanted) say('page_rechargee_seule', { suite: wanted + 1, plein_ecran: Boolean(order.fullscreen) }, 'alerte');
+    if (order && first?.ready && first.episodeIndex !== wanted) {
+      await callMain('GO_TO', { episodeIndex: wanted });
+      // L'épisode que le site avait remis a pu partir : c'est celui-ci qui doit se lancer seul
+      startUntil = Date.now() + 25000;
+    }
+    const favourite = order?.player || playerPrefs?.preferredHost;
 
     // Wait briefly for Anime-Sama's videos.js to populate #selectEpisodes & #selectLecteurs
     for (let attempt = 0; attempt < 12; attempt++) {
       const snap = await callMain('GET_SNAPSHOT');
       if (snap?.ready) {
-        if (!window.asReleve && settings.preservePlayer && (snap.playerSd || (playerPrefs?.preferredHost && snap.playerName !== playerPrefs.preferredHost))) {
-          const res = await callMain('APPLY_PREFERRED_PLAYER', {
-            preferredHostName: playerPrefs?.preferredHost
-          });
+        if (!window.asReleve && settings.preservePlayer && (snap.playerSd || (favourite && snap.playerName !== favourite))) {
+          const res = await callMain('APPLY_PREFERRED_PLAYER', { preferredHostName: favourite });
           await onEpisodeContextChanged(res?.snapshot?.ready ? res.snapshot : snap);
         } else {
           await onEpisodeContextChanged(snap);

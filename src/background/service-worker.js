@@ -34,6 +34,7 @@ import {
 import { measuredFor } from './measured.js';
 import { mayListen } from './network.js';
 import { mayAsk, officialFor } from './official.js';
+import { renewPage, renewPages } from './renew.js';
 import { applyWatched, noteWatched, noteWrong } from './watched.js';
 import { noteAudio, clearAudio, seasonKinds } from '../timestamps/audio-segments.js';
 
@@ -92,23 +93,8 @@ globalThis.attendreRecharge = async () => (await chrome.tabs.query({ audible: tr
 chrome.runtime.onInstalled.addListener(async ({ reason, previousVersion }) => {
   await chrome.storage.local.remove(['as_ts_cache_v1', 'as_ts_cache_v2', 'as_ts_cache_v3', 'as_catalog_dyn_v1', 'as_recap_fp_v1', 'as_theme_fp_v1', 'as_filler_v1']);
   if (reason !== 'update' || (previousVersion || '').localeCompare('2.1.0', 'en', { numeric: true }) < 0) return;
-  const scripts = chrome.runtime.getManifest().content_scripts;
-  const host = scripts.find((c) => c.js.includes('src/content/host-controller.js'));
-  const player = scripts.find((c) => c.js.includes('src/content/player-controller.js'));
-  for (const tab of await chrome.tabs.query({ url: host.matches })) {
-    if (tab.discarded) continue;
-    const page = { tabId: tab.id };
-    const frames = { tabId: tab.id, allFrames: true };
-    try {
-      await chrome.scripting.executeScript({ target: page, func: () => { window.asReleve = true; } });
-      await chrome.scripting.insertCSS({ target: page, files: host.css });
-      await chrome.scripting.executeScript({ target: page, world: 'MAIN', files: ['src/content/host-main.js'] });
-      await chrome.scripting.executeScript({ target: page, files: host.js });
-      await chrome.scripting.executeScript({ target: frames, files: player.js });
-    } catch (e) {
-      globalThis.journal.erreur('scripts_pas_remis', { texte: String(e?.message || e) });
-    }
-  }
+  const { matches } = chrome.runtime.getManifest().content_scripts.find((c) => c.js.includes('src/content/host-controller.js'));
+  await renewPages((await chrome.tabs.query({ url: matches })).filter((t) => !t.discarded).map((t) => t.id));
 });
 
 const listenKeyOf = (descriptor) => (descriptor.seasonKey ? `${descriptor.seasonKey}:${descriptor.lang || ''}` : null);
@@ -572,6 +558,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             .catch(() => {});
         }
         sendResponse({ ok: true, offsetSec: saved });
+        break;
+      }
+
+      case MSG.PLAYER_HERE: {
+        sendResponse({ ok: sender?.tab?.id ? await renewPage(sender.tab.id, 'lecteur') : false });
         break;
       }
 
