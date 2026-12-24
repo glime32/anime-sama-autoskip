@@ -90,7 +90,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const depart = Date.now();
   let rates = 0;
   for (const [i, { chemin, dossier, ep }] of aFaire.entries()) {
-    if (process.env.CALCUL_AVANCEMENT) fs.appendFileSync(process.env.CALCUL_AVANCEMENT, `${i} ${aFaire.length} ${i ? `~${Math.round((((Date.now() - depart) / 1000) * aFaire.length) / i)}` : '?'} ${chemin.split('/')[1]} épisode ${ep}\n`);
+    if (process.env.CALCUL_AVANCEMENT) fs.writeFileSync(process.env.CALCUL_AVANCEMENT, `${i} ${aFaire.length} ${i ? `~${Math.round((((Date.now() - depart) / 1000) * aFaire.length) / i)}` : '?'} ${chemin.split('/')[1]} épisode ${ep}\n`);
     await rienNeJoue();
     const debut = Date.now();
     try {

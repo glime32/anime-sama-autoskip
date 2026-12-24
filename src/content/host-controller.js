@@ -335,12 +335,14 @@
     };
   }
 
-  // Canon, filler… à côté de « VF ». Rien n'est écrit quand on ne sait pas.
+  // Canon, filler… à côté de « VF ». Aucune source n'en parle : un petit « pas d'info ». Un site ne répond pas : rien.
   const KINDS = {
     canon: ['Canon', 'à voir', 'Vient du manga.'],
     anime: ['Anime canon', 'à voir', 'Inventé pour l’anime, mais fait partie de l’histoire.'],
     mixte: ['Mixte', 'à voir', 'Une partie vient du manga, le reste est ajouté.'],
-    filler: ['Filler', 'tu peux le sauter', 'N’est pas dans le manga : rien à rattraper si tu le passes.']
+    filler: ['Filler', 'tu peux le sauter', 'N’est pas dans le manga : rien à rattraper si tu le passes.'],
+    resume: ['Épisode résumé', 'tu peux le sauter', 'Rejoue des scènes des épisodes d’avant.'],
+    inconnu: ['pas d’info', '', '']
   };
   let kindEl = null;
   let kindOf = null;
@@ -358,7 +360,9 @@
     kindEl = document.createElement('span');
     kindEl.className = 'as-kind';
     kindEl.dataset.kind = found.kind;
-    kindEl.title = `${why} Épisode ${found.number} de la série, d’après animefillerlist.com.`;
+    kindEl.title = found.kind !== 'inconnu' ? `${why} Épisode ${found.number} de la série, d’après ${found.from}.`
+      : found.listed ? 'MyAnimeList ne le signale pas comme filler, mais aucun site n’écrit s’il suit le manga.'
+        : 'Ni animefillerlist.com ni MyAnimeList ne parlent de cet épisode.';
     kindEl.append(advice, Object.assign(document.createElement('small'), { textContent: name }));
     row.append(kindEl);
     return undefined;

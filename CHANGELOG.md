@@ -1,5 +1,15 @@
 # Journal
 
+## 2.7.1 · Filler sur tous les animes · 24/12/2026
+
+### Nouveau
+- Conseil à côté des langues : quand animefillerlist.com ne connaît pas l'anime (elle n'en a que 370), MyAnimeList prend le relais. Il marque les fillers et les épisodes résumés, et n'écrit jamais « canon ». Sur 72 animes tirés au sort dans le catalogue, 5 avaient un conseil ; 55 de plus sont maintenant suivis.
+- Aucune source : un petit « pas d'info » au lieu de rien. Un site qui ne répond pas : toujours rien.
+
+### Corrigé
+- Deux séries du même nom : celle où la date tombe juste. Années entre parenthèses, avant-première quelques jours plus tôt : reconnues (Sword Art Online, Hellsing).
+- My Hero Academia, saison 3 : résumés d'après l'opening prouvés et sautés, avec la même règle que les saisons 4 et 5.
+
 ## 2.7.0 · Barre, « Raté » et saison 5 · 24/12/2026
 
 ### Nouveau

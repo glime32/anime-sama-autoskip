@@ -90,7 +90,7 @@ globalThis.attendreRecharge = async () => (await chrome.tabs.query({ audible: tr
 // Helium ne remet pas les scripts dans les pages déjà ouvertes : sans ça, l'épisode en cours
 // ne serait plus sauté après une mise à jour. Avant la 2.1.0, l'ancien script ne sait pas s'effacer.
 chrome.runtime.onInstalled.addListener(async ({ reason, previousVersion }) => {
-  await chrome.storage.local.remove(['as_ts_cache_v1', 'as_ts_cache_v2', 'as_ts_cache_v3', 'as_catalog_dyn_v1', 'as_recap_fp_v1', 'as_theme_fp_v1']);
+  await chrome.storage.local.remove(['as_ts_cache_v1', 'as_ts_cache_v2', 'as_ts_cache_v3', 'as_catalog_dyn_v1', 'as_recap_fp_v1', 'as_theme_fp_v1', 'as_filler_v1']);
   if (reason !== 'update' || (previousVersion || '').localeCompare('2.1.0', 'en', { numeric: true }) < 0) return;
   const scripts = chrome.runtime.getManifest().content_scripts;
   const host = scripts.find((c) => c.js.includes('src/content/host-controller.js'));

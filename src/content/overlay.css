@@ -145,7 +145,8 @@
   text-transform: uppercase;
 }
 
-.as-kind[data-kind="filler"] {
+.as-kind[data-kind="filler"],
+.as-kind[data-kind="resume"] {
   color: #fbbf24;
 }
 

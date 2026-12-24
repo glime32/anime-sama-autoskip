@@ -1,0 +1,4 @@
+{
+  "b": "",
+  "a": ".as-kind[data-kind=inconnu] small { font-size: 0; } .as-kind[data-kind=inconnu] small::after { content: 'aucun filler signalé'; font-size: 0.8rem; }"
+}

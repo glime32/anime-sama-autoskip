@@ -4,6 +4,7 @@
 // Cas : 3            épisode 3, du début jusqu'après l'opening
 //       3:s:45       pareil, avec la touche S à 45 s
 //       5:fleche     deux flèches droites juste avant l'opening
+//       6:apres      le résumé qui suit l'opening, en partant juste avant lui
 import fs from 'node:fs';
 import path from 'node:path';
 import { attendre, ouvrirHelium } from '../banc/helium.mjs';
@@ -57,6 +58,7 @@ try {
   for (const c of cas) {
     const [ep, geste, quand] = c.split(':');
     const f = mesures[ep].found;
+    const { repete = [], libre = [] } = verite[ep] || {};
     await js(page, `(() => { const s = document.getElementById('selectEpisodes'); s.selectedIndex = ${ep - 1}; s.dispatchEvent(new Event('change', { bubbles: true })); document.querySelector('.ct-lecteur, #playerDF').scrollIntoView({ block: 'center' }); })()`);
     await attendre(3500);
     let l = null;
@@ -67,15 +69,16 @@ try {
       await attendre(300);
     }
     if (!l) { console.log(`${ep} : lecteur muet`); rates++; continue; }
-    if (geste === 'fleche') {
-      await js(l, `document.querySelector('video').currentTime = ${f.op.start - 7}`);
+    // D'où l'on part : juste avant ce qu'on veut voir, pour ne pas jouer quatre minutes d'épisode
+    const depart = geste === 'fleche' ? f.op.start - 7 : geste === 'apres' ? repete.find(([a]) => a > f.op.end - 1)[0] - 6 : 0;
+    if (depart) {
+      await js(l, `document.querySelector('video').currentTime = ${depart}`);
       await attendre(2500);
     }
     await js(l, SUIVRE);
     for (let i = 0; i < 60 && !(await js(l, LANCER)); i++) await attendre(300);
     await js(page, `document.getElementById('playerDF').focus()`);
     await js(l, `document.querySelector('.jwplayer, .video-js, video')?.focus()`);
-    const { repete = [], libre = [] } = verite[ep] || {};
     // Un résumé peut aussi suivre l'opening
     const bout = Math.max(f.op.end, ...repete.map(([, b]) => b));
     const but = bout + 4;
@@ -97,11 +100,11 @@ try {
       await attendre(200);
     }
     const joues = (await js(l, 'joues')).filter(([a, b]) => b - a > 0.05);
-    const depart = geste === 'fleche' ? f.op.start - 7 : 0;
     const vus = joues.map(([a, b]) => [a, Math.min(b, bout)]);
     const vrai = [...repete, [f.op.start, f.op.end]];
     const reste = sans(vrai.map(([a, b]) => [Math.max(a, depart), b]), [...sans([[0, bout + 1]], vus), ...libre]);
-    const perdu = geste ? [] : sans([[depart, bout]], [...vus, ...vrai, ...libre]);
+    // Les secondes de mise en place, après un départ déplacé, ne comptent pas
+    const perdu = geste && geste !== 'apres' ? [] : sans([[depart ? depart + 5 : 0, bout]], [...vus, ...vrai, ...libre]);
     const prevu = (await js(page, `document.querySelector('.as-chip-text')?.textContent`)) || '';
     console.log(`${ep}${geste ? ` ${geste}` : ''} | resté ${total(reste).toFixed(1)} s ${dit(reste)} | perdu ${total(perdu).toFixed(1)} s ${dit(perdu)} | bouton ${boutons.map((x) => `« ${x.b} » ${mn(x.de)}→${mn(x.a)}`).join(', ') || 'jamais'} | joué ${dit(joues)} | ${prevu.slice(0, 60)}`);
     if (total(perdu) > 1) rates++;
