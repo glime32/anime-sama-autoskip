@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>
   <app appid='keokpmmhaaldhiceonbblijnkghdcegn'>
-    <updatecheck codebase='https://github.com/glime32/anime-sama-autoskip/releases/download/v2.6.5/anime-sama-autoskip.crx' version='2.6.5' />
+    <updatecheck codebase='https://github.com/glime32/anime-sama-autoskip/releases/download/v2.6.6/anime-sama-autoskip.crx' version='2.6.6' />
   </app>
 </gupdate>
