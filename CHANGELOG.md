@@ -1,5 +1,14 @@
 # Journal
 
+## 2.7.5 · Messages des lecteurs · 25/12/2026
+
+### Corrigé
+- Un message venu de la page d'un lecteur ne garde que les champs attendus.
+- Vérification d'un serveur vidéo : seulement une adresse publique, sans suivre de redirection.
+
+### Banc
+- tests/unit/messages.test.mjs : les deux, avec les vrais scripts, dans node.
+
 ## 2.7.4 · Plus jamais « Recharger » · 25/12/2026
 
 ### Corrigé

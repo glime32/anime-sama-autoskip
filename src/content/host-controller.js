@@ -1456,7 +1456,7 @@
 
       case 'SKIP_WRONG': {
         // Le lecteur dit l'épisode lui-même : à la fin, la page est peut-être déjà passée au suivant
-        if (payload?.listenKey) sendRuntime({ type: MSG.WRONG, ...payload });
+        if (payload?.listenKey) sendRuntime({ type: MSG.WRONG, listenKey: payload.listenKey, episode: payload.episode, kinds: payload.kinds });
         break;
       }
 

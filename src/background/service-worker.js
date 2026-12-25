@@ -32,7 +32,7 @@ import {
   clearListening, foundFor, holdListening, measureShift, onListened, queuePlan, shiftFor, shiftTimestamps, startPlan, startThemes, whenDecided
 } from './listening.js';
 import { measuredFor } from './measured.js';
-import { mayListen } from './network.js';
+import { mayListen, onInternet } from './network.js';
 import { mayAsk, officialFor } from './official.js';
 import { renewPage, renewPages } from './renew.js';
 import { applyWatched, noteWatched, noteWrong } from './watched.js';
@@ -508,10 +508,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       }
 
-      // Le code que la page ne voit pas : sans en-tête CORS, un refus du serveur vidéo y arrive vide
+      // Le code que la page ne voit pas : sans en-tête CORS, un refus du serveur vidéo y arrive vide.
+      // Une redirection n'est pas suivie : le serveur répond, et elle pourrait mener à la maison.
       case MSG.PROBE: {
-        const stop = AbortSignal.timeout(5000);
-        const http = await fetch(msg.url, { headers: { Range: 'bytes=0-1' }, credentials: 'omit', cache: 'no-store', signal: stop }).then((r) => { r.body?.cancel(); return r.status; }, () => 0);
+        const ask = { headers: { Range: 'bytes=0-1' }, credentials: 'omit', cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(5000) };
+        const http = onInternet(msg.url) ? await fetch(msg.url, ask).then((r) => { r.body?.cancel(); return r.type === 'opaqueredirect' ? 302 : r.status; }, () => 0) : 0;
         sendResponse({ ok: true, http });
         break;
       }
