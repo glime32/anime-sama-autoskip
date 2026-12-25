@@ -60,7 +60,8 @@ test('épisode seulement en pause : reprise tout de suite', async () => passe(aw
 test('page impossible à reprendre : elle se recharge seule sur l épisode suivant, plein écran et son gardés', async () => {
   const r = await jouer('refus');
   passe(r);
-  assert.deepEqual([r.rechargee, r.plein], [1, true]);
+  // Elle renaît déjà sur le 9 : demandé après coup, le navigateur garde parfois le cadre du 8 (6 fois sur 19, 25/12)
+  assert.deepEqual([r.rechargee, r.plein, r.renait], [1, true, 9]);
 });
 
 test('le script de fond se tait 90 s : alerte au journal, nouveaux essais, l opening est encore sauté', async () => {

@@ -49,6 +49,7 @@ if (page.rechargee) {
   nav.refuse = false;
   nav.pages.delete(1);
   page = nav.ouvrir(1, { episode: 8, ...page.ranges });
+  sorties.renait = page.episodes.selectedIndex + 1;
   await nav.passer(9000);
   sorties.plein = Boolean(page.doc.fullscreenElement);
 }

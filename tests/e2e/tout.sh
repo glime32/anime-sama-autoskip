@@ -1,6 +1,6 @@
 #!/bin/sh
-# Un essai réel par bug déjà vu, sans fenêtre et muet. À passer avant chaque sortie, sur l'autre PC. Cinq lots, l'un après
-# l'autre : lancés ensemble, le PC est trop chargé et des essais ratent à tort (24/12).
+# Un essai réel par bug déjà vu, sans fenêtre et muet. À passer avant chaque sortie, sur l'autre PC. Six lots, l'un après
+# l'autre : lancés ensemble, le PC est trop chargé et des essais ratent à tort (24/12). Le lot f se passe de réseau.
 #   tests/banc/fixe.sh --essai tout-a "sh tests/e2e/tout.sh a", attendre la fin (--journal tout-a), puis b, c, d, e
 export MODELE="${MODELE:-$HOME/banc-autoskip/profils/profil-modele}"
 export HELIUM="${HELIUM:-$HOME/helium-maison/sorties/v3-0.23.4.1-7/helium}"
@@ -33,5 +33,20 @@ case $1 in
     essai "que du SD : proposé, jamais pris" tests/e2e/panne.mjs $S/saison3 17 300 --panne sd --limite 160
     essai "Vidmoly et Uqload dans leur version HD" tests/e2e/hauteurs.mjs $S/saison6 6 --lecteurs Vidmoly,Uqload
     essai "mise à jour, page ouverte" tests/e2e/maj.mjs "$HOME/extensions/anime-sama-autoskip" ;;
+  # Faux site et petite vidéo servis ici. AVANT : la version déjà dans la page (c'est elle qui se recharge) ; APRES : celle
+  # qui arrive. Le défaut du 25/12 ne vient qu'une fois de temps en temps : FOIS passages, ENSEMBLE à la fois, ~70 s chacun,
+  # et surtout sa cause, présente à chaque fois : l'ancien épisode redemandé au serveur.
+  f)
+    d=$(mktemp -d)
+    seq "${FOIS:-9}" | xargs -P "${ENSEMBLE:-3}" -I{} sh -c 'timeout 140 node tests/e2e/local.mjs refus "$0" "$1" > "$2/{}" 2>&1 || mv "$2/{}" "$2/{}.rate"' "${AVANT:-.}" "${APRES:-.}" "$d"
+    n=$(find "$d" -name '*.rate' | wc -l)
+    echo "page rechargée seule sur l'épisode suivant : $((${FOIS:-9} - n)) bons sur ${FOIS:-9}"
+    encore=$(grep -c 'serveur :.*/e/8$' "$d"/* | grep -vc ':1$')
+    echo "ancien épisode redemandé après le rechargement : $encore fois sur ${FOIS:-9}"
+    [ "$n" = 0 ] || { rates=$((rates + 1)); grep -h "RATÉ\|échec" "$d"/*.rate | cut -c1-200 | sort | uniq -c; }
+    [ -n "${SEUL:-}" ] || {
+      essai "mise à jour, onglet vivant" tests/e2e/local.mjs ouverte "${AVANT:-.}" "${APRES:-.}"
+      essai "mise à jour, onglet gelé" tests/e2e/local.mjs gelee "${AVANT:-.}" "${APRES:-.}"
+    } ;;
 esac
 [ $rates = 0 ] && echo "tout est bon" || echo "$rates raté(s)"

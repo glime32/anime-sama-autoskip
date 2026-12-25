@@ -1004,6 +1004,13 @@
     try {
       sessionStorage.setItem(HANDOVER, JSON.stringify({ path: target.pathname, when: Date.now(), fullscreen: isHostFullscreen(), volume, muted, ...order }));
     } catch {}
+    // La page doit renaître déjà sur le bon épisode : changer son cadre pendant qu'elle se recharge laisse parfois l'ancien
+    if (Number.isInteger(order.episodeIndex)) {
+      try {
+        localStorage.setItem(`savedEpNb${target.pathname}`, String(order.episodeIndex));
+        localStorage.setItem(`savedEpName${target.pathname}`, JSON.stringify(snapshot.nextEpisodeLabel || `Episode ${order.episodeIndex + 1}`));
+      } catch {}
+    }
     if (target.pathname === location.pathname) location.reload();
     else location.href = target.href;
   }

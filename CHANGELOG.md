@@ -1,5 +1,13 @@
 # Journal
 
+## 2.7.6 · Le bon épisode après un rechargement · 25/12/2026
+
+### Corrigé
+- Page qui se recharge seule entre deux épisodes : l'épisode d'avant rejouait parfois, avec les passages du suivant (6 fois sur 19 au banc, versions 2.7.4 et 2.7.5). Elle renaît maintenant directement sur le bon épisode.
+
+### Banc
+- tests/e2e/local.mjs et lot f de tout.sh : une mise à jour pendant une page ouverte, dans un vrai navigateur, sans réseau. La vidéo (VIDEO, ou ~/banc-autoskip/local/v.mp4) se fabrique avec ffmpeg : une image fixe de 1430 s.
+
 ## 2.7.5 · Messages des lecteurs · 25/12/2026
 
 ### Corrigé
