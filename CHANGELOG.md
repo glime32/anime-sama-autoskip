@@ -1,5 +1,16 @@
 # Journal
 
+## 2.7.9 · Un trait sous la barre · 26/12/2026
+
+### Changé
+- Les passages ne recouvrent plus la barre de lecture : un trait fin juste en dessous, aux mêmes couleurs.
+
+### Corrigé
+- Vidmoly : « Raté » et le plein écran se posaient sur son bouton « Télécharger », visible à chaque pause. Ils sont maintenant juste en dessous, à la même place sur tous les lecteurs.
+
+### Banc
+- tests/e2e/barre.mjs vérifie que le trait est sous la barre et qu'aucun de nos boutons ne touche « Télécharger ».
+
 ## 2.7.8 · Sans les pubs · 26/12/2026
 
 ### Nouveau

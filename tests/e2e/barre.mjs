@@ -57,13 +57,30 @@ try {
       if (!e) return { barre: false, classes: [...new Set([...document.querySelectorAll('[class*="slider"],[class*="progress"],[class*="seek"]')].map((x) => x.className).filter((x) => typeof x === 'string'))].slice(0, 12) };
       const r = e.getBoundingClientRect();
       const rail = e.parentNode.getBoundingClientRect();
-      return { barre: true, large: Math.round(r.width), rail: Math.round(rail.width), haut: Math.round(r.height), ecart: Math.round(Math.abs(r.y + r.height / 2 - rail.y - rail.height / 2)),
+      return { barre: true, large: Math.round(r.width), rail: Math.round(rail.width), haut: Math.round(r.height), dessous: Math.round(r.y - rail.y - rail.height / 2),
         parts: [...e.children].map((x) => { const q = x.getBoundingClientRect(); return [x.dataset.kind, Math.round((q.x - r.x) / r.width * v.duration), Math.round(q.width / r.width * v.duration)]; }) };
     })()`);
-    if (!vu?.barre || vu.large !== vu.rail) rates++;
+    if (!vu?.barre || vu.large !== vu.rail || vu.dessous < 5) rates++;
     console.log(`${nom} : ${JSON.stringify(vu)} | pastille : ${await js(page, `document.querySelector('.as-chip-text')?.textContent`)}`);
     const { data } = await cdp('Page.captureScreenshot', { format: 'png' }, page);
     fs.writeFileSync(`${dossier}/barre-${nom.toLowerCase()}.png`, Buffer.from(data, 'base64'));
+
+    // Vidmoly montre « Télécharger » en pause, dans le coin de nos boutons
+    if (l) await js(l, `document.querySelector('video').pause()`);
+    await attendre(1200);
+    const dl = l && await js(l, `(() => { const e = document.querySelector('.dl-btn-container'); const r = e?.getBoundingClientRect(); return r && { x: r.x, y: r.y, width: r.width, height: r.height, vu: getComputedStyle(e).visibility === 'visible' }; })()`);
+    for (const id of ['asMissBtn', 'asCornerFsBtn']) {
+      const n = await boite(id);
+      const haut = Math.round(n.y - b.y);
+      if (haut !== 70) rates++;
+      if (!dl) { console.log(`  ${id} à ${haut} px du haut`); continue; }
+      const touche = n.x < b.x + dl.x + dl.width && n.x + n.width > b.x + dl.x && n.y < b.y + dl.y + dl.height && n.y + n.height > b.y + dl.y;
+      if (touche || !dl.vu) rates++;
+      console.log(`  ${id} ${touche ? 'TOUCHE' : `à ${haut} px du haut, sous`} « Télécharger »${dl.vu ? '' : ' (pas montré)'}`);
+    }
+    for (const f of [0.4, 0.45, 0.5]) { await souris('mouseMoved', { x: b.x + b.width * f, y: b.y + b.height * 0.6 }); await attendre(150); }
+    const pause = await cdp('Page.captureScreenshot', { format: 'png' }, page);
+    fs.writeFileSync(`${dossier}/pause-${nom.toLowerCase()}.png`, Buffer.from(pause.data, 'base64'));
 
     const m = await boite('asMissBtn');
     const quand = l && await js(l, `document.querySelector('video').currentTime`);

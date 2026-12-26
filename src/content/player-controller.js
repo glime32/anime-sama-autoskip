@@ -316,7 +316,7 @@
     drawBands();
   }
 
-  // --- passages en couleur sur la barre du lecteur : JW Player (Vidmoly), Video.js, Plyr. Une autre barre reste comme elle est.
+  // --- passages en couleur, un trait fin sous la barre du lecteur : JW Player (Vidmoly), Video.js, Plyr. Une autre barre reste comme elle est.
   const RAILS = '.jw-slider-time .jw-slider-container, .vjs-progress-holder, .plyr__progress';
   const HEAD = ':scope > .jw-knob, :scope > .vjs-play-progress';
   let bandsEl = null;
@@ -333,7 +333,7 @@
     if (getComputedStyle(rail).position === 'static') rail.style.position = 'relative';
     bandsEl = document.createElement('div');
     bandsEl.className = 'as-bands';
-    bandsEl.style.cssText = 'position:absolute;left:0;right:0;top:50%;height:4px;margin-top:-2px;pointer-events:none';
+    bandsEl.style.cssText = 'position:absolute;left:0;right:0;top:calc(50% + 7px);height:4px;pointer-events:none';
     for (const { kind, from, to, sure } of list) {
       const part = document.createElement('i');
       part.dataset.kind = kind;

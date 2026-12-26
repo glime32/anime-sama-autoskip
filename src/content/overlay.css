@@ -209,7 +209,8 @@
 /* Discreet mouse-activity-only button for persistent fullscreen inside .ct-lecteur (hidden completely when mouse is still!) */
 .as-corner-fs {
   position: absolute;
-  top: 12px;
+  /* Sous « Télécharger » de Vidmoly (de 20 à 60 px), à la même place sur tous les lecteurs */
+  top: 70px;
   right: 12px;
   z-index: 2147483635;
   width: 30px;
