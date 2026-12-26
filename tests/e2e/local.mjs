@@ -2,7 +2,9 @@
 // adresses y sont renvoyées. Ne dit rien des vrais lecteurs ni du vrai site.
 //   node tests/e2e/local.mjs CAS DOSSIER_AVANT DOSSIER_APRES
 //   CAS : ouverte (onglet vivant), gelee (onglet gelé pendant la mise à jour), refus (page impossible à reprendre)
+//         pause : l'épisode est en pause quand une version neuve arrive, pour AutoSkip et pour une autre extension de la maison
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
@@ -67,8 +69,17 @@ await new Promise((r) => serveur.listen(0, '127.0.0.1', r));
 const dossier = fs.mkdtempSync(path.join(os.tmpdir(), 'autoskip-maj-'));
 const poser = (de) => { for (const f of ['src', 'icons', 'manifest.json']) fs.cpSync(`${de}/${f}`, `${dossier}/${f}`, { recursive: true }); };
 poser(avant);
+// L'autre extension : seulement la recharge commune, tournée vers cet AutoSkip-ci
+const idDe = (d) => [...createHash('sha256').update(d).digest('hex').slice(0, 32)].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join('');
+const autre = fs.mkdtempSync(path.join(os.tmpdir(), 'autoskip-autre-'));
+const poserAutre = (v) => fs.writeFileSync(`${autre}/manifest.json`, JSON.stringify({ manifest_version: 3, name: 'autre', version: v, permissions: ['alarms', 'storage', 'tabs'], background: { service_worker: 'autre.js' } }));
+if (cas === 'pause') {
+  const commun = fs.readFileSync(process.env.COMMUN || path.join(os.homedir(), 'claude/tools/recharge-seule/recharge-seule.js'), 'utf8');
+  fs.writeFileSync(`${autre}/autre.js`, commun.replace(/(AUTOSKIP = ')[a-p]{32}/, `$1${idDe(dossier)}`));
+  poserAutre('1.0');
+}
 const h = await ouvrirHelium({
-  extension: dossier, limiteSec: 115, lectureLibre: false, surErreur: (e) => dire('ERREUR', String(e).slice(0, 300)),
+  extension: cas === 'pause' ? `${dossier},${autre}` : dossier, limiteSec: 115, lectureLibre: false, surErreur: (e) => dire('ERREUR', String(e).slice(0, 300)),
   options: [`--host-resolver-rules=MAP * 127.0.0.1:${serveur.address().port}`, '--ignore-certificate-errors', '--disable-component-update', '--disable-background-networking']
 });
 const { js, page, cdp } = h;
@@ -113,6 +124,35 @@ try {
   await js(page, 'window.meme = true');
   const quand = (await lecteur())?.t;
   dire('avant :', await numero(), JSON.stringify(await lecteur()), '|', await pastille());
+
+  if (cas === 'pause') {
+    const versions = async () => {
+      const sw = (await h.cibles()).filter((c) => c.type === 'service_worker');
+      const lu = async (fin) => { const c = sw.find((x) => x.url.endsWith(fin)); return c ? js(await h.entrer(c), 'chrome.runtime.getManifest().version', 3000) : null; };
+      return [await lu('service-worker.js'), await lu('autre.js')];
+    };
+    const sonner = async () => {
+      for (const c of (await h.cibles()).filter((x) => x.type === 'service_worker' && /service-worker\.js$|autre\.js$/.test(x.url))) await js(await h.entrer(c), `chrome.alarms.create('recharge-seule', { when: Date.now() + 200, periodInMinutes: 5 })`, 3000);
+      await attendre(7000);
+    };
+    if ((await lecteur())?.joue) await cliquer();
+    await attendre(2500);
+    verifier('en pause, sans son', (await lecteur())?.joue === false, await lecteur());
+    const [ancienne] = await versions();
+    poser(apres);
+    const m = JSON.parse(fs.readFileSync(`${dossier}/manifest.json`, 'utf8'));
+    fs.writeFileSync(`${dossier}/manifest.json`, JSON.stringify({ ...m, version: '99.0' }));
+    poserAutre('2.0');
+    await sonner();
+    const pendant = await versions();
+    verifier('épisode en pause : aucune des deux ne se recharge', pendant[0] === ancienne && pendant[1] === '1.0', pendant);
+    await cdp('Page.navigate', { url: 'about:blank' }, page);
+    await attendre(1500);
+    await sonner();
+    const ensuite = await versions();
+    verifier('page fermée : les deux se rechargent', ensuite[0] === '99.0' && ensuite[1] === '2.0', ensuite);
+    throw null;
+  }
 
   const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
   const moi = (await h.cibles()).find((c) => c.type === 'page' && c.url.includes(SAISON)).targetId;
@@ -185,10 +225,9 @@ try {
   dire('journal :', (await js(await fond(), `chrome.storage.local.get(null).then((o) => JSON.stringify(Object.values(o).flat().filter((x) => x && /page|plein_ecran|sans_passages/.test(x.e || x.quoi || '')).slice(-12)))`, 3000))?.slice(0, 1500));
   dire('hors du faux site, tout refusé en local :', [...ailleurs].join(' ') || 'rien');
 } catch (e) {
-  dire('échec', e.stack);
-  process.exitCode = 1;
+  if (e) { dire('échec', e.stack); process.exitCode = 1; }
 } finally {
   h.fermer();
-  for (const d of [dossier, tls]) fs.rmSync(d, { recursive: true, force: true });
+  for (const d of [dossier, autre, tls]) fs.rmSync(d, { recursive: true, force: true });
 }
 process.exit();

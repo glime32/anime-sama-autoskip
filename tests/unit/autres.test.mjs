@@ -9,14 +9,15 @@ import { DEFAULT_SETTINGS, STORAGE_KEYS } from '../../src/shared/constants.js';
 import '../../src/content/passages.js';
 
 const { disque } = installerFauxChrome();
-const { measuredFor } = await import('../../src/background/measured.js');
+const { askMeasure, measuredFor } = await import('../../src/background/measured.js');
 const { buildPassages } = globalThis.asPassages;
 const REGLAGES = { skipOpening: 'auto', skipEnding: 'auto', skipRecap: 'auto', skipIntermission: 'auto', protectPostCredits: true };
 const HXH = 11061;
 const sauts = (m) => buildPassages(decide({ found: m.found, base: { intermissions: [], meta: {} }, duration: m.duration }), REGLAGES).filter((p) => p.mode === 'auto');
 
-test('éteint par défaut : les autres animes ne sont pas lus, My Hero Academia si', async () => {
-  assert.equal(DEFAULT_SETTINGS.measuredOthers, false);
+test('éteint : les autres animes ne sont pas lus, My Hero Academia si', async () => {
+  assert.equal(DEFAULT_SETTINGS.measuredOthers, true);
+  disque[STORAGE_KEYS.SETTINGS] = { measuredOthers: false };
   assert.equal(await measuredFor(HXH, 1, 'vostfr'), null);
   assert.ok(await measuredFor(36456, 5, 'vostfr'));
 });
@@ -42,4 +43,21 @@ test('Hunter x Hunter 3 : la fiche d un montage plus long d une minute ne fait p
   const logo = (d) => buildPassages(fuseTimestamps({ introDb: null, aniSkip: null, animeSkipEpisode: fiche(d), actualDuration: 1357.2, descriptor: null }), REGLAGES).find((p) => p.kind === 'intermission');
   assert.equal(logo(1417.4).mode, 'button');
   assert.equal(logo(1357.5).mode, 'auto');
+});
+
+test('mesurée par l autre PC : l hôte natif donne la saison ; la demande dit où il en est, et rien pour une saison livrée', async () => {
+  const envois = [];
+  chrome.runtime.sendNativeMessage = async (hote, m) => {
+    envois.push(m);
+    return m.saison === 77 ? { saison: { lang: 'vostfr', episodes: { 3: { duration: 1430, found: { op: null } } } } } : { saison: null };
+  };
+  assert.equal((await measuredFor(77, 3, 'vostfr')).duration, 1430);
+  assert.equal(await measuredFor(77, 4, 'vostfr'), null);
+  assert.equal(envois.length, 1);
+  const page = { pathname: '/catalogue/un-anime/saison2/vostfr/', totalEpisodes: 24 };
+  await askMeasure({ malId: 78, episode: 15, malEpisode: 3 }, page);
+  assert.deepEqual(envois.pop(), { demande: { mal: 78, chemin: 'un-anime/saison2/vostfr', episode: 3, total: 24, decalage: 12 } });
+  await askMeasure({ malId: 36456, episode: 5 }, page);
+  await askMeasure({ malId: null, episode: 5 }, page);
+  assert.equal(envois.length, 1);
 });

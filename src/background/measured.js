@@ -9,8 +9,32 @@ function read(file) {
   return seasons.get(file);
 }
 
+// Les autres animes sont mesurés par un autre PC, à la demande (tools/saisons). L'hôte natif apporte le résultat.
+const elsewhere = new Map();
+const AGAIN_MS = 10 * 60000;
+
+function fromElsewhere(malId) {
+  const known = elsewhere.get(malId);
+  if (known && Date.now() - known.at < AGAIN_MS) return known.data;
+  const data = Promise.resolve().then(() => chrome.runtime.sendNativeMessage('com.glime.autoskip', { saison: malId }))
+    .then((r) => (r?.saison?.episodes ? r.saison : null)).catch(() => null);
+  elsewhere.set(malId, { at: Date.now(), data });
+  return data;
+}
+
 async function season(malId) {
-  return (await read(malId)) || ((await getSettings()).measuredOthers === true ? read(`autres/${malId}`) : null);
+  const shipped = await read(malId);
+  if (shipped || (await getSettings()).measuredOthers !== true) return shipped;
+  return (await fromElsewhere(malId)) || read(`autres/${malId}`);
+}
+
+// Dit à l'autre PC où il en est : il mesure les épisodes d'après
+export async function askMeasure(descriptor, { pathname, totalEpisodes }) {
+  const { malId, episode, malEpisode = episode } = descriptor;
+  const chemin = pathname?.match(/\/catalogue\/([^/]+\/[^/]+\/[^/]+)/)?.[1];
+  if (!malId || !chemin || !Number.isInteger(episode) || (await getSettings()).measuredOthers !== true || (await read(malId))) return;
+  const demande = { mal: malId, chemin, episode: malEpisode, total: totalEpisodes || 0, decalage: episode - malEpisode };
+  await chrome.runtime.sendNativeMessage('com.glime.autoskip', { demande }).catch(() => {});
 }
 
 // Une autre langue est parfois un autre montage : seulement si la durée est la même au dixième

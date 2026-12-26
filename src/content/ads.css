@@ -1,0 +1,5 @@
+/* Pubs d'Anime-Sama, cachées avant l'affichage. Les colonnes de gauche et de droite restent, vides, pour que le lecteur ne
+   bouge pas. Le bas de page (#blocBottom) ne contient que des pubs. */
+.ad-container, #blocBottom, #pubCollee, #ctAnnoncePub { display: none !important; }
+body.pc-on { padding-bottom: 0 !important; }
+body.pc-on #scrollProgressWrapper { transform: none !important; }

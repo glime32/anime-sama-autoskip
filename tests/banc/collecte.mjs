@@ -14,11 +14,16 @@ const ORDRE = ['Uqload', 'Vidmoly'];
 async function verser(playlist, entree) {
   const file = playlist.segments.slice();
   const attente = [];
+  // DEBIT, en octets par seconde : la box sert aussi à d'autres. Un morceau à la fois, puis une pause
+  const debit = Number(process.env.DEBIT) || 0;
+  let [recus, depart] = [0, Date.now()];
   while (file.length || attente.length) {
-    while (attente.length < 6 && file.length) {
+    if (debit) await new Promise((r) => setTimeout(r, Math.max(0, depart + (recus / debit) * 1000 - Date.now())));
+    while (attente.length < (debit ? 1 : 6) && file.length) {
       attente.push(lire(file.shift().url, playlist.referer).then((r) => r.octets));
     }
     const octets = await attente.shift();
+    recus += octets.length;
     if (!entree.write(octets)) await new Promise((r) => entree.once('drain', r));
   }
   entree.end();

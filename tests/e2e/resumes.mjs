@@ -87,6 +87,7 @@ try {
     const boutons = [];
     let fait = false;
     let photo = false;
+    let arrive = false;
     for (const debut = Date.now(); Date.now() - debut < 150000;) {
       const [t, b] = [await js(l, `document.querySelector('video').currentTime`), await js(page, BOUTON)];
       if (b && boutons.at(-1)?.b !== b) boutons.push({ b, de: t, a: t });
@@ -98,7 +99,7 @@ try {
       }
       if (geste === 's' && !fait && t >= Number(quand)) { fait = true; await touche('s', 'KeyS', 83); }
       if (geste === 'fleche' && !fait) { fait = true; for (let i = 0; i < 2; i++) { await touche('ArrowRight', 'ArrowRight', 39); await attendre(500); } }
-      if (t > but) break;
+      if (t > but) { arrive = true; break; }
       await attendre(200);
     }
     const joues = (await js(l, 'joues')).filter(([a, b]) => b - a > 0.05);
@@ -109,7 +110,8 @@ try {
     const perdu = geste && geste !== 'apres' ? [] : sans([[depart ? depart + 5 : 0, bout]], [...vus, ...vrai, ...libre]);
     const prevu = (await js(page, `document.querySelector('.as-chip-text')?.textContent`)) || '';
     console.log(`${ep}${geste ? ` ${geste}` : ''} | resté ${total(reste).toFixed(1)} s ${dit(reste)} | perdu ${total(perdu).toFixed(1)} s ${dit(perdu)} | bouton ${boutons.map((x) => `« ${x.b} » ${mn(x.de)}→${mn(x.a)}`).join(', ') || 'jamais'} | joué ${dit(joues)} | ${prevu.slice(0, 60)}`);
-    if (total(perdu) > 1) rates++;
+    if (!arrive) console.log(`${ep} : pas arrivé à ${mn(but)} en 150 s, lecture trop lente, « perdu » ne juge rien`);
+    if (total(perdu) > 1 || !arrive) rates++;
   }
 } catch (e) { console.log('échec', e.message); rates++; } finally { h.fermer(); }
 console.log(rates ? `${rates} raté(s)` : 'tout est bon');

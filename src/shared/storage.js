@@ -5,6 +5,10 @@ import {
   MAX_TIMESTAMP_CACHE_ENTRIES
 } from './constants.js';
 
+// Tout le cache est relu puis réécrit : une écriture à la fois, sinon la seconde efface la première
+let chain = Promise.resolve();
+const inOrder = (f) => { const done = chain.then(f); chain = done.catch(() => {}); return done; };
+
 export async function getSettings() {
   const res = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
   return { ...DEFAULT_SETTINGS, ...(res[STORAGE_KEYS.SETTINGS] || {}) };
@@ -49,7 +53,7 @@ export async function setCachedTimestamps(cacheKey, data) {
   return setCachedTimestampsBatch([{ key: cacheKey, data }]);
 }
 
-export async function saveAudioVerifiedSegment(cacheKey, kind, segment) {
+export const saveAudioVerifiedSegment = (cacheKey, kind, segment) => inOrder(async () => {
   if (!cacheKey || !['op', 'ed', 'intermission', 'preview'].includes(kind) || !segment) return;
   const res = await chrome.storage.local.get(STORAGE_KEYS.TIMESTAMP_CACHE);
   const cache = res[STORAGE_KEYS.TIMESTAMP_CACHE] || {};
@@ -66,9 +70,9 @@ export async function saveAudioVerifiedSegment(cacheKey, kind, segment) {
   cache[cacheKey] = { cachedAt: Date.now(), data: nextData };
   await chrome.storage.local.set({ [STORAGE_KEYS.TIMESTAMP_CACHE]: cache });
   return true;
-}
+});
 
-export async function setCachedTimestampsBatch(entries) {
+export const setCachedTimestampsBatch = (entries) => inOrder(async () => {
   if (!Array.isArray(entries) || entries.length === 0) return;
   const res = await chrome.storage.local.get(STORAGE_KEYS.TIMESTAMP_CACHE);
   const cache = res[STORAGE_KEYS.TIMESTAMP_CACHE] || {};
@@ -89,7 +93,7 @@ export async function setCachedTimestampsBatch(entries) {
       .forEach((k) => delete cache[k]);
   }
   await chrome.storage.local.set({ [STORAGE_KEYS.TIMESTAMP_CACHE]: cache });
-}
+});
 
 export async function getCachedSeasonKeys(seasonKey) {
   if (!seasonKey) return new Set();
@@ -106,12 +110,10 @@ export async function getCachedSeasonKeys(seasonKey) {
   return out;
 }
 
-export async function clearTimestampCache() {
-  await chrome.storage.local.remove([
-    STORAGE_KEYS.TIMESTAMP_CACHE,
-    STORAGE_KEYS.CATALOG_DYNAMIC
-  ]);
-}
+export const clearTimestampCache = () => inOrder(() => chrome.storage.local.remove([
+  STORAGE_KEYS.TIMESTAMP_CACHE,
+  STORAGE_KEYS.CATALOG_DYNAMIC
+]));
 
 export async function getSeasonOffset(seasonKey) {
   if (!seasonKey) return 0;

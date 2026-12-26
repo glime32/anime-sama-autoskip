@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Anime-Sama AutoSkip",
-  "version": "2.7.6",
+  "version": "2.7.8",
+  "minimum_chrome_version": "145",
   "update_url": "https://raw.githubusercontent.com/glime32/anime-sama-autoskip/main/update.xml",
   "description": "Skip automatique précis des résumés, openings et endings sur Anime-Sama, protection post-générique et préchargement d'épisodes (optimisé pour My Hero Academia).",
   "icons": {
@@ -14,8 +15,14 @@
     "alarms",
     "scripting",
     "offscreen",
-    "nativeMessaging"
+    "nativeMessaging",
+    "declarativeNetRequestWithHostAccess"
   ],
+  "declarative_net_request": {
+    "rule_resources": [
+      { "id": "ads", "enabled": true, "path": "src/content/ads.json" }
+    ]
+  },
   "host_permissions": [
     "https://*/*",
     "http://*/*"
@@ -113,6 +120,7 @@
       "all_frames": true,
       "match_about_blank": false,
       "js": [
+        "src/content/ads.js",
         "src/timestamps/fingerprint.js",
         "src/content/player-main.js"
       ],
@@ -133,6 +141,26 @@
         "src/content/player-controller.js"
       ],
       "run_at": "document_end"
+    },
+    {
+      "matches": [
+        "https://*.anime-sama.tv/*",
+        "https://*.anime-sama.org/*",
+        "https://*.anime-sama.si/*",
+        "https://*.anime-sama.fr/*",
+        "https://*.anime-sama.to/*",
+        "https://*.anime-sama.eu/*",
+        "https://*.anime-sama.pw/*",
+        "https://*.anime-sama.com/*",
+        "https://*.anime-sama.net/*",
+        "https://*.anime-sama.io/*",
+        "https://*.anime-sama.me/*",
+        "https://*.anime-sama.cc/*"
+      ],
+      "css": [
+        "src/content/ads.css"
+      ],
+      "run_at": "document_start"
     }
   ]
 }

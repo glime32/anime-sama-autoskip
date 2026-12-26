@@ -31,9 +31,10 @@ import { decide } from '../timestamps/decision.js';
 import {
   clearListening, foundFor, holdListening, measureShift, onListened, queuePlan, shiftFor, shiftTimestamps, startPlan, startThemes, whenDecided
 } from './listening.js';
-import { measuredFor } from './measured.js';
+import { askMeasure, measuredFor } from './measured.js';
 import { mayListen, onInternet } from './network.js';
 import { mayAsk, officialFor } from './official.js';
+import { playerHeard } from './open-player.js';
 import { renewPage, renewPages } from './renew.js';
 import { applyWatched, noteWatched, noteWrong } from './watched.js';
 import { noteAudio, clearAudio, seasonKinds } from '../timestamps/audio-segments.js';
@@ -84,9 +85,6 @@ const inflightTimestamps = new Map();
 const prefetchedSeasonProgress = new Map();
 // Serialize season prefetches so rapid season switching never creates parallel network bursts
 let prefetchChain = Promise.resolve();
-
-// Une version neuve attend la fin de l'épisode, ou une pause (recharge-seule.js)
-globalThis.attendreRecharge = async () => (await chrome.tabs.query({ audible: true })).some((t) => /^https:\/\/([^/]+\.)?anime-sama\./.test(t.url || ''));
 
 // Helium ne remet pas les scripts dans les pages déjà ouvertes : sans ça, l'épisode en cours
 // ne serait plus sauté après une mise à jour. Avant la 2.1.0, l'ancien script ne sait pas s'effacer.
@@ -305,6 +303,7 @@ async function fetchAndFuseForEpisode(payload) {
   fused.meta.absentThemes = official?.absent || [];
   await applyWatched(fused, listenKey, descriptor.episode, Boolean(payload.ahead));
   if (actualDuration) noteDecision(descriptor, fused);
+  if (actualDuration && !payload.ahead) askMeasure(descriptor, payload);
 
   return {
     ok: true,
@@ -518,6 +517,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case MSG.WATCHED: {
+        playerHeard();
         await noteWatched(msg);
         sendResponse({ ok: true });
         break;
@@ -570,6 +570,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case MSG.UPDATE_TAB_STATUS: {
         const tabId = sender?.tab?.id;
         if (tabId) {
+          playerHeard();
           await setTabStatus(tabId, msg.status || {});
         }
         sendResponse({ ok: true });

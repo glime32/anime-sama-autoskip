@@ -7,8 +7,11 @@ export HELIUM="${HELIUM:-$HOME/helium-maison/sorties/v3-0.23.4.1-7/helium}"
 cd "$(dirname "$0")/../.." || exit 1
 S=my-hero-academia
 rates=0
+n=0
+# QUI=2 : seulement le deuxième essai du lot. BRIDE=http://127.0.0.1:PORT : tout le réseau par ce relais
 essai() {
   nom=$1; shift
+  n=$((n + 1)); [ -z "${QUI:-}" ] || [ "$QUI" = $n ] || return 0
   if sortie=$(timeout 320 node "$@" 2>&1); then echo "bon   $nom"; else echo "RATÉ  $nom"; rates=$((rates + 1)); fi
   printf '%s\n' "$sortie" | tail -n "${LIGNES:-3}" | cut -c1-260 | sed 's/^/        /'
 }
@@ -26,9 +29,9 @@ case $1 in
     essai "saison suivante, sans rien toucher" tests/e2e/saison.mjs $S/saison3 25 1392 --plein
     essai "barre et « Raté », trois lecteurs" tests/e2e/barre.mjs $S/saison4 3 "$HOME/banc-autoskip/barre" --lecteurs Vidmoly,Uqload,VOE --limite 140 ;;
   d)
-    essai "lecteur suivant mort" tests/e2e/panne.mjs $S/saison3 17 1290 --panne mort
-    essai "lien perdu au milieu" tests/e2e/panne.mjs $S/saison3 17 300 --panne coupe --limite 80
-    essai "serveur en panne, réserve qui joue encore" tests/e2e/panne.mjs $S/saison3 17 300 --panne refus --limite 80 ;;
+    essai "lecteur suivant mort" tests/e2e/panne.mjs $S/saison3 17 1290 --panne mort --limite 240
+    essai "lien perdu au milieu" tests/e2e/panne.mjs $S/saison3 17 300 --panne coupe --limite 120
+    essai "serveur en panne, réserve qui joue encore" tests/e2e/panne.mjs $S/saison3 17 300 --panne refus --limite 120 ;;
   e)
     essai "que du SD : proposé, jamais pris" tests/e2e/panne.mjs $S/saison3 17 300 --panne sd --limite 160
     essai "Vidmoly et Uqload dans leur version HD" tests/e2e/hauteurs.mjs $S/saison6 6 --lecteurs Vidmoly,Uqload

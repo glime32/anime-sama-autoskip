@@ -1,9 +1,11 @@
 // Adresse de chaque épisode chez chaque lecteur, par la fonction du site lui-même.
 //   node tests/banc/liens.mjs sortie.json my-hero-academia/saison2:1-4,16 frieren/saison1:1-3
+// --par-numero : les épisodes sont cherchés par leur nom (« Episode 12 »), pas par leur place ; un hors-série décale la liste
 import fs from 'node:fs';
 import { ouvrirHelium, attendre } from './helium.mjs';
 
-const [sortie, ...demandes] = process.argv.slice(2);
+const parNumero = process.argv.includes('--par-numero');
+const [sortie, ...demandes] = process.argv.slice(2).filter((x) => x !== '--par-numero');
 const resultat = fs.existsSync(sortie) ? JSON.parse(fs.readFileSync(sortie, 'utf8')) : {};
 const h = await ouvrirHelium({ limiteSec: 55 + demandes.length * 12 });
 
@@ -33,10 +35,13 @@ try {
       const demandes = ${JSON.stringify(etendre(liste))};
       const lecteurs = [...document.querySelectorAll('#selectLecteurs option')].map((o) => o.textContent.replace(/^.*·\\s*/, '').trim());
       const episodes = {};
+      const noms = [...document.getElementById('selectEpisodes').options].map((o) => Number(o.text.trim().match(/^[ÉE]pisode 0*(\\d+)$/i)?.[1]));
       for (const e of demandes) {
+        const place = ${parNumero} ? (noms.filter((n) => n === e).length === 1 ? noms.indexOf(e) : -1) : e - 1;
+        if (place < 0) continue;
         episodes[e] = {};
         await Promise.all(lecteurs.map((nom, k) => new Promise((fini) => {
-          const brut = window['eps' + (k + 1)]?.[e - 1];
+          const brut = window['eps' + (k + 1)]?.[place];
           if (!brut) return fini();
           setTimeout(fini, 8000);
           const garder = (u) => { if (u) episodes[e][nom] = u; fini(); };

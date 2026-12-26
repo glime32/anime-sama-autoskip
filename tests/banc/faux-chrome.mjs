@@ -18,7 +18,7 @@ export function installerFauxChrome(disque = {}) {
     storage: { local: zone(disque), session: zone({}) },
     runtime: {
       onMessage: { addListener: (f) => ecouteurs.push(f) },
-      onInstalled: evenement(), onStartup: evenement(),
+      onMessageExternal: evenement(), onInstalled: evenement(), onStartup: evenement(),
       getURL: (x) => {
         if (!x.startsWith('src/data/')) return `data:application/json,{"version":"0"}#${x}`;
         const f = new URL(`../../${x}`, import.meta.url);

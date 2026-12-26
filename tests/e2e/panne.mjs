@@ -35,6 +35,7 @@ const demandes = new Map();
 const VIDEO = /\.(m3u8|ts|m4s|mp4)(\?|$)/i;
 let casse = null;
 let coupe = false;
+let refusees = 0;
 let prets = false;
 const morts = new Set();
 const vieux = new Set();
@@ -67,6 +68,7 @@ h.ecouter(async ({ method, params, sessionId }) => {
     if (panne === 'lent' && liste && c.rang === casse) { dire('playlist retenue 15 s, cadre', c.rang); await attendre(15000); return suivre(); }
     if (panne === 'mort' && video && c.rang > 0) {
       if (!morts.size) morts.add(hote);
+      if (morts.has(hote) && !refusees++) dire('lecteur suivant mort :', hote, 'cadre', c.rang);
       if (morts.has(hote)) return cdp('Fetch.failRequest', { requestId: params.requestId, errorReason: 'ConnectionReset' }, sessionId);
     }
     if (video && !coupe && c.rang === 0) { vieux.add(jeton(params.request.url)); c.hote = hote; }
@@ -139,7 +141,16 @@ try {
     for (let i = 0; i < 10 && !sw; i++) { sw = (await h.cibles()).find((c) => c.type === 'service_worker' && c.url.includes('service-worker')); if (!sw) await attendre(300); }
     dire('déjà vus :', await js(await h.entrer(sw), `chrome.storage.local.get(null).then(async (o) => { const k = Object.keys(o).find((x) => x.startsWith('as_vus_v1:')); if (!k) return 'aucune clé'; o[k][${n}] = [[${de}, ${a}]]; await chrome.storage.local.set({ [k]: o[k] }); return k + ' ' + JSON.stringify(o[k]); })`));
   }
-  await js(l, `document.querySelector('video').currentTime = ${position}`);
+  // L'extension défend chacun de ses sauts quatre fois contre un déplacement sans geste, et deux sauts peuvent se suivre :
+  // on revise jusqu'à ce que la position tienne (26/12)
+  for (let i = 0; i < 12; i++) {
+    await js(l, `document.querySelector('video').currentTime = ${position}`);
+    await attendre(panne === 'coupe' || panne === 'sd' || panne === 'refus' ? 2500 : 4000);
+    const e = await etat();
+    if (e.t >= position) break;
+    dire('ramenée derrière', JSON.stringify(e));
+    if (i === 11) throw new Error(`la vidéo ne reste pas à ${position} s`);
+  }
   dire('départ', JSON.stringify(await etat()));
   if (panne === 'coupe' || panne === 'sd') { await attendre(4000); coupe = true; dire('lien coupé'); await js(l, `document.querySelector('video').currentTime += 60`); }
 
@@ -178,6 +189,8 @@ try {
     const cle = [e.ep, e.lecteur, e.hote, e.plein, e.pause, e.pret > 2, e.erreur, e.avis].join('|');
     if (cle !== avant) dire(JSON.stringify(e));
     avant = cle;
+    // L'épisode suivant joue pour de bon ailleurs que chez le mort
+    if (panne === 'mort' && e.ep === Number(ep) + 1 && refusees && !e.pause && e.pret > 2 && e.t > 15) break;
   }
   const [a, b] = [await etat(), await attendre(3000).then(etat)];
   dire('fin', JSON.stringify(b));
@@ -185,6 +198,13 @@ try {
   const joue = !b.pause && b.pret > 2 && b.t > a.t + 1;
   if (!joue) dire('RATÉ : la lecture ne repart pas');
   process.exitCode ||= joue ? 0 : 1;
+  if (/^(mort|lent)$/.test(panne) && b.ep !== Number(ep) + 1) { dire(`RATÉ : jamais passé à l'épisode ${Number(ep) + 1}, la panne n'a pas été essayée`); process.exitCode = 1; }
+  if (panne === 'mort') { dire(`${refusees} demandes refusées chez`, [...morts].join(', ') || 'personne'); if (!refusees) { dire('RATÉ : aucun lecteur suivant mort'); process.exitCode = 1; } }
+} catch (e) {
+  dire('échec', e.message);
+  process.exitCode ??= 1;
+}
+try {
   let fond = null;
   for (let i = 0; i < 10 && !fond; i++) {
     fond = (await h.cibles()).find((c) => c.type === 'service_worker' && c.url.includes('service-worker'));
@@ -193,8 +213,7 @@ try {
   const lignes = (await js(await h.entrer(fond), `journal.vider().then(() => journal.lire())`)) || [];
   for (const { t, n, e, d } of lignes.filter((x) => /suite|page|lecture|pause|plein|precharge|refus|erreur|secours|panne|muet|malade|serveur|saut|chaud/.test(x.e))) console.log(`      ${t.slice(11, 23)} ${n || ''} ${e} ${JSON.stringify(d).slice(0, 260)}`);
 } catch (e) {
-  dire('échec', e.message);
-  process.exitCode ??= 1;
+  dire('journal illisible', e.message);
 } finally {
   h.fermer();
 }

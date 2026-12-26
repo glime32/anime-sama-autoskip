@@ -1,0 +1,26 @@
+[
+  {
+    "id": 1,
+    "action": {
+      "type": "block"
+    },
+    "condition": {
+      "topDomains": ["anime-sama.tv", "anime-sama.org", "anime-sama.si", "anime-sama.fr", "anime-sama.to", "anime-sama.eu", "anime-sama.pw", "anime-sama.com", "anime-sama.net", "anime-sama.io", "anime-sama.me", "anime-sama.cc"],
+      "excludedInitiatorDomains": ["anime-sama.tv", "anime-sama.org", "anime-sama.si", "anime-sama.fr", "anime-sama.to", "anime-sama.eu", "anime-sama.pw", "anime-sama.com", "anime-sama.net", "anime-sama.io", "anime-sama.me", "anime-sama.cc", "youtube.com", "youtube-nocookie.com", "dailymotion.com", "google.com", "ok.ru", "vk.com", "vkvideo.ru", "vimeo.com", "sibnet.ru", "sendvid.com", "myvi.top", "animationdigitalnetwork.fr"],
+      "domainType": "thirdParty",
+      "excludedRequestDomains": ["jwpcdn.com", "jwplayer.com", "gstatic.com", "staticmoly.me", "vidmoly.me", "cdnjs.cloudflare.com", "challenges.cloudflare.com", "jsdelivr.net", "unpkg.com", "ajax.googleapis.com", "jquery.com", "bootstrapcdn.com", "zencdn.net", "plyr.io", "recaptcha.net", "www.google.com", "hcaptcha.com"],
+      "resourceTypes": ["script"]
+    }
+  },
+  {
+    "id": 2,
+    "action": {
+      "type": "block"
+    },
+    "condition": {
+      "topDomains": ["anime-sama.tv", "anime-sama.org", "anime-sama.si", "anime-sama.fr", "anime-sama.to", "anime-sama.eu", "anime-sama.pw", "anime-sama.com", "anime-sama.net", "anime-sama.io", "anime-sama.me", "anime-sama.cc"],
+      "urlFilter": "/pub/cadre-",
+      "resourceTypes": ["sub_frame"]
+    }
+  }
+]

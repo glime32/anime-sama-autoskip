@@ -1,5 +1,36 @@
 # Journal
 
+## 2.7.8 · Sans les pubs · 26/12/2026
+
+### Nouveau
+- Les pubs d'Anime-Sama et de ses lecteurs ne se chargent plus : bannières de la page, fausses cases « pas un robot » posées sur la vidéo, sites ouverts au premier toucher. Seulement sur ce site : ailleurs, rien n'est bloqué. Aucune demande d'accord en plus.
+- Les régies changent de nom d'un chargement à l'autre, une liste de noms en laisserait passer. Dans Vidmoly, Uqload, VOE et Earnvids, tout script venu d'ailleurs est donc arrêté, sauf les bibliothèques des lecteurs (src/content/ads.json). YouTube, Sibnet, Sendvid, VK, Dailymotion et OK.ru, sans pub, gardent tous leurs scripts.
+- Un lecteur ne peut plus ouvrir d'onglet ni de fenêtre (src/content/ads.js).
+- Il faut maintenant Chrome 145 ou plus récent : avant, le navigateur ne sait pas limiter une règle à un site.
+
+### Banc
+- tests/e2e/ads.mjs, écran de téléphone, sans bloqueur, cinq touchers, le même épisode avant et après. Fenêtres ouvertes : Vidmoly 2 à 5 → 0, Uqload 3 → 0, VOE 3 → 0, Earnvids 3 → 0. Scripts de régie : 11 à 19 → 0. Première image : Vidmoly 12,5 → 8,2 s (milieu de quatre passages), Uqload 12,7 → 7,6 s et VOE 10,5 → 8,2 s (un passage chacun).
+- Earnvids ne donne pas sa vidéo au banc, avec ou sans cette version : lecture pas vérifiée.
+
+## 2.7.7 · Les autres animes, mesurés par un autre PC · 26/12/2026
+
+### Nouveau
+- Un anime sans saison livrée est mesuré par un autre PC : l'extension note l'épisode en cours dans un dossier partagé, l'autre PC mesure les dix suivants (et deux d'avant) et rend openings, endings et logos. Sans l'hôte natif ou sans ce dossier, rien ne change. tools/saisons/installer.sh.
+- La mesure attend que personne ne joue ni ne regarde rien, passe par un relais à 8 Mbit/s, s'arrête à 0 h 40 et reprend à l'épisode près. Les vidéos ne sont pas gardées.
+
+### Corrigé
+- Un générique trouvé à l'oreille pendant que la préparation de la saison rangeait ses résultats pouvait être effacé, et réécouté pour rien. Les écritures passent une par une.
+- Une version neuve se chargeait dès la pause. Elle attend maintenant que la page de l'épisode soit fermée, ou quatre heures sans rien. Les autres extensions de la maison posent la même question avant de se recharger, et n'apprennent que oui ou non.
+
+### Banc
+- One Piece, Death Note et Solo Leveling, qui n'ont servi à aucune règle : 27 bords regardés un par un sur 9 épisodes, aucune scène coupée.
+- liens.mjs --par-numero : l'épisode est cherché par son nom, un hors-série décalait la liste.
+- tests/e2e/local.mjs pause : deux extensions, un épisode en pause, une version neuve. La 2.7.6 se recharge, celle-ci attend.
+- tests/unit/cache.test.mjs : les trois essais ratent avec la 2.7.6.
+- Essai « lecteur suivant mort » : il disait « bon » sans jamais passer à l'épisode suivant, un saut encore en route ramenait la vidéo au début. Il exige maintenant l'épisode suivant et des demandes refusées.
+- Essais des résumés : une lecture trop lente se dit, au lieu de compter la fin comme perdue.
+- Quatre épisodes d'un anime sans saison livrée, de bout en bout : 13 passages regardés à leurs deux bords, aucune scène coupée.
+
 ## 2.7.6 · Le bon épisode après un rechargement · 25/12/2026
 
 ### Corrigé

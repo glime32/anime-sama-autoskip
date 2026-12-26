@@ -40,7 +40,7 @@ export async function ouvrirHelium({ extension = null, limiteSec = 110, surErreu
   }
   const env = {
     HOME: process.env.HOME, LANG: process.env.LANG || 'fr_FR.UTF-8', PATH: `${muets}:/usr/local/bin:/usr/bin:/bin`,
-    XDG_RUNTIME_DIR: `${profil}/run`, DBUS_SESSION_BUS_ADDRESS: 'disabled:', QT_QPA_PLATFORM: 'offscreen', GDK_BACKEND: 'none'
+    XDG_RUNTIME_DIR: `${profil}/run`, DBUS_SESSION_BUS_ADDRESS: 'disabled:', QT_QPA_PLATFORM: 'offscreen', GDK_BACKEND: 'none', AUTOSKIP_ESSAI: '1'
   };
 
   // timeout : même si ce script est tué, le navigateur d'essai s'arrête tout seul. Le programme lui-même, pas son
@@ -51,6 +51,8 @@ export async function ouvrirHelium({ extension = null, limiteSec = 110, surErreu
     ...(extension ? [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`] : []),
     '--headless=new', '--ozone-platform=headless', '--password-store=basic', '--mute-audio', '--no-first-run', ...(lectureLibre ? ['--autoplay-policy=no-user-gesture-required'] : []),
     '--window-size=1280,800',
+    // Lancé derrière un relais qui plafonne le débit : le navigateur y passe aussi
+    ...(process.env.BRIDE || process.env.HTTPS_PROXY ? [`--proxy-server=${process.env.BRIDE || process.env.HTTPS_PROXY}`] : []),
     '--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
     ...options, 'about:blank'
   ], { env, stdio: journalNavigateur ? ['ignore', 'ignore', fs.openSync(journalNavigateur, 'w')] : 'ignore', detached: true });

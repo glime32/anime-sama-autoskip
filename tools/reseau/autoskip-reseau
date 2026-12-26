@@ -1,6 +1,39 @@
 #!/bin/sh
-# Hôte natif : la connexion est-elle comptée (partage d'un téléphone) ? Réponse de NetworkManager :
-# 1 oui, 3 sans doute, 2 non, 4 sans doute pas, 0 on ne sait pas.
-head -c 4 > /dev/null
+# Hôte natif de l'extension.
+#   {}               la connexion est-elle comptée (partage d'un téléphone) ? Réponse de NetworkManager :
+#                    1 oui, 3 sans doute, 2 non, 4 sans doute pas, 0 on ne sait pas
+#   {"saison":N}     les passages de cette saison (numéro MyAnimeList), mesurés par un autre PC (tools/saisons), ou null
+#   {"demande":{…}}  note cette saison à mesurer
+# ~/.config/autoskip/saisons contient le chemin du dossier partagé entre les deux PC ; sans lui, rien n'est écrit.
+repondre() {
+	n=$(printf %s "$1" | wc -c)
+	printf "$(printf '\\%03o\\%03o\\%03o\\%03o' $((n & 255)) $((n >> 8 & 255)) $((n >> 16 & 255)) 0)"
+	printf %s "$1"
+}
+taille=$(head -c 4 | od -An -tu4 | tr -d ' ')
+[ "${taille:-0}" -le 4096 ] || exit 1
+message=$(head -c "${taille:-0}")
+dossier=$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/autoskip/saisons" 2> /dev/null)
+
+saison=$(printf %s "$message" | jq -r '.saison | numbers | floor | select(. > 0)' 2> /dev/null)
+if [ -n "$saison" ]; then
+	f=$dossier/pretes/$saison.json
+	if [ -n "$dossier" ] && [ -f "$f" ] && [ "$(wc -c < "$f")" -lt 1000000 ]; then repondre "{\"saison\":$(cat "$f")}"; else repondre '{"saison":null}'; fi
+	exit
+fi
+
+demande=$(printf %s "$message" | jq -c '.demande | objects
+	| select((.chemin | strings | test("^[a-z0-9-]{1,120}/[a-z0-9-]{1,40}/[a-z0-9]{1,8}$")) and ([.mal, .episode, .total, .decalage] | all(type == "number" and . >= 0 and . < 1000000)))
+	| {mal: (.mal | floor), chemin, episode: (.episode | floor), total: (.total | floor), decalage: (.decalage | floor)}' 2> /dev/null)
+if [ -n "$demande" ]; then
+	# Un navigateur d'essai ne demande rien
+	if [ -z "$AUTOSKIP_ESSAI" ] && [ -n "$dossier" ] && mkdir -p "$dossier/demandes"; then
+		f=$dossier/demandes/$(printf %s "$demande" | jq .mal).json
+		[ "$(cat "$f" 2> /dev/null)" = "$demande" ] || { printf '%s\n' "$demande" > "$f.tmp" && mv "$f.tmp" "$f"; }
+	fi
+	repondre '{"notee":true}'
+	exit
+fi
+
 m=$(busctl --json=short get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager Metered 2> /dev/null | tr -dc 0-9 | tail -c 1)
-printf '\014\000\000\000{"compte":%s}' "${m:-0}"
+repondre "{\"compte\":${m:-0}}"
