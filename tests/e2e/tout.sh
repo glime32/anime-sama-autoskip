@@ -1,7 +1,7 @@
 #!/bin/sh
-# Un essai réel par bug déjà vu, sans fenêtre et muet. À passer avant chaque sortie, sur l'autre PC. Six lots, l'un après
+# Un essai réel par bug déjà vu, sans fenêtre et muet. À passer avant chaque sortie, sur l'autre PC. Sept lots, l'un après
 # l'autre : lancés ensemble, le PC est trop chargé et des essais ratent à tort (24/12). Le lot f se passe de réseau.
-#   tests/banc/fixe.sh --essai tout-a "sh tests/e2e/tout.sh a", attendre la fin (--journal tout-a), puis b, c, d, e
+#   tests/banc/fixe.sh --essai tout-a "sh tests/e2e/tout.sh a", attendre la fin (--journal tout-a), puis b, c, d, e, g
 export MODELE="${MODELE:-$HOME/banc-autoskip/profils/profil-modele}"
 export HELIUM="${HELIUM:-$HOME/helium-maison/sorties/v3-0.23.4.1-7/helium}"
 cd "$(dirname "$0")/../.." || exit 1
@@ -36,6 +36,8 @@ case $1 in
     essai "que du SD : proposé, jamais pris" tests/e2e/panne.mjs $S/saison3 17 300 --panne sd --limite 160
     essai "Vidmoly et Uqload dans leur version HD" tests/e2e/hauteurs.mjs $S/saison6 6 --lecteurs Vidmoly,Uqload
     essai "mise à jour, page ouverte" tests/e2e/maj.mjs "$HOME/extensions/anime-sama-autoskip" ;;
+  g)
+    for l in Vidmoly Uqload VOE; do essai "tout caché en plein écran, $l" tests/e2e/cacher.mjs $S/saison3 4 "$HOME/banc-autoskip/cacher" --lecteur $l --limite 120; done ;;
   # Faux site et petite vidéo servis ici. AVANT : la version déjà dans la page (c'est elle qui se recharge) ; APRES : celle
   # qui arrive. Le défaut du 25/12 ne vient qu'une fois de temps en temps : FOIS passages, ENSEMBLE à la fois, ~70 s chacun,
   # et surtout sa cause, présente à chaque fois : l'ancien épisode redemandé au serveur.

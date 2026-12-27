@@ -21,7 +21,8 @@
     contextInvalidated = true;
     destroyPreloader();
     dropRescue();
-    for (const el of [hudRoot, nextBannerEl, cornerFsBtn, missBtn, statusChipEl, kindEl]) el?.remove();
+    for (const el of [hudRoot, nextBannerEl, cornerFsBtn, missBtn, bareBtn, statusChipEl, kindEl]) el?.remove();
+    getPlayerContainer()?.classList.remove('as-nu');
   });
 
   const HOST_BRIDGE = 'AS_HOST_BRIDGE_2';
@@ -87,6 +88,7 @@
   let cornerFsBtn = null;
   let missBtn = null;
   let missTimer = null;
+  let bareBtn = null;
   let statusChipEl = null;
   let mouseIdleTimer = null;
 
@@ -176,7 +178,7 @@
   function sendToIframe(iframe, command, payload = {}) {
     if (!iframe || !iframe.contentWindow) return;
     try {
-      iframe.contentWindow.postMessage({ channel: IFRAME_CH, command, payload }, '*');
+      iframe.contentWindow.postMessage({ channel: IFRAME_CH, command, payload, bare: isBare() }, '*');
     } catch {
       // ignore cross-origin transient state
     }
@@ -252,6 +254,22 @@
         reportMiss();
       });
       container.appendChild(missBtn);
+      bareBtn?.remove();
+      bareBtn = document.createElement('button');
+      bareBtn.type = 'button';
+      bareBtn.id = 'asBareBtn';
+      bareBtn.className = 'as-corner-fs as-corner-bare';
+      bareBtn.title = 'Ne garder que l’image (H pour tout remontrer)';
+      bareBtn.setAttribute('aria-label', 'Ne garder que l’image');
+      bareBtn.innerHTML =
+        '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+        '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M4 4l16 16"/>' +
+        '</svg>';
+      bareBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleBare();
+      });
+      container.appendChild(bareBtn);
     }
 
     // Discreet status chip next to player controls (outside video surface)
@@ -511,10 +529,29 @@
     }
   }
 
+  // --- plus rien sur l'image, quoi qu'il arrive : épisode suivant, secours et page de la saison suivante compris. H ou la
+  // sortie du plein écran font tout revenir. Chaque ordre envoyé à un lecteur lui dit s'il doit se cacher.
+  let bare = false;
+  const isBare = () => Boolean(bare && document.fullscreenElement && [getPlayerContainer(), getActiveIframe()].includes(document.fullscreenElement));
+  function applyBare() {
+    const iframe = getActiveIframe();
+    getPlayerContainer()?.classList.toggle('as-nu', isBare());
+    if (iframe) iframe.name = isBare() ? 'as-nu' : '';
+    for (const frame of [iframe, preloadState?.iframe, rescuePre?.iframe]) sendToIframe(frame, 'BARE');
+  }
+  function toggleBare() {
+    if (!document.fullscreenElement) return;
+    bare = !bare;
+    applyBare();
+    say('tout_cache', { actif: bare });
+    giveKeyboard();
+  }
+
   listen(document, 'fullscreenchange', () => {
     const active = isHostFullscreen();
     const container = getPlayerContainer();
     if (container) container.classList.toggle('as-is-fullscreen', active);
+    applyBare();
     sendToIframe(getActiveIframe(), 'HOST_FULLSCREEN_STATE', { active });
     for (const pre of [preloadState, rescuePre]) if (pre) sendToIframe(pre.iframe, 'HOST_FULLSCREEN_STATE', { active });
     const ms = Date.now() - screen.since;
@@ -529,7 +566,7 @@
         if (thrown && !screen.retried && !document.fullscreenElement) {
           screen.retried = true;
           backToFullscreen();
-        }
+        } else if (!document.fullscreenElement) bare = false;
       }, 150);
     }
     publishTabStatus();
@@ -892,7 +929,7 @@
     }
     newIframe.classList.remove('as-preload-frame');
     newIframe.id = 'playerDF';
-    newIframe.name = '';
+    newIframe.name = isBare() ? 'as-nu' : '';
     newIframe.style.cssText = 'display:block;width:100%;aspect-ratio:16/9;min-height:200px;border:0';
     giveKeyboard(newIframe);
 
@@ -1002,7 +1039,7 @@
     say('nouvelle_page', { plein_ecran: isHostFullscreen() });
     const { volume, muted } = playerPrefs || {};
     try {
-      sessionStorage.setItem(HANDOVER, JSON.stringify({ path: target.pathname, when: Date.now(), fullscreen: isHostFullscreen(), volume, muted, ...order }));
+      sessionStorage.setItem(HANDOVER, JSON.stringify({ path: target.pathname, when: Date.now(), fullscreen: isHostFullscreen(), bare: isBare(), volume, muted, ...order }));
     } catch {}
     // La page doit renaître déjà sur le bon épisode : changer son cadre pendant qu'elle se recharge laisse parfois l'ancien
     if (Number.isInteger(order.episodeIndex)) {
@@ -1041,7 +1078,10 @@
     stop.abort();
     const ms = Date.now() - asked;
     if (isHostFullscreen()) say('plein_ecran_repris', { ms });
-    else say('plein_ecran_refuse', { ms, par_lui: touched, texte: refused }, 'alerte');
+    else {
+      bare = false;
+      say('plein_ecran_refuse', { ms, par_lui: touched, texte: refused }, 'alerte');
+    }
   }
 
   // Donne au service worker les adresses des épisodes voisins, pour qu'il les écoute à l'avance
@@ -1535,6 +1575,11 @@
         break;
       }
 
+      case 'TOGGLE_BARE': {
+        toggleBare();
+        break;
+      }
+
       case 'REQUEST_UNDO_KEY': {
         performUndo();
         break;
@@ -1617,6 +1662,7 @@
       e.preventDefault();
       performUndo();
     } else if (k === 's') sendToActiveIframe('SKIP_HERE');
+    else if (k === 'h' && !e.repeat) toggleBare();
   });
 
   // Bootstrap
@@ -1625,7 +1671,10 @@
 
     ensureHud();
     const order = window.asReleve ? null : takeHandover();
-    if (order?.fullscreen) backToFullscreen();
+    if (order?.fullscreen) {
+      bare = Boolean(order.bare);
+      backToFullscreen();
+    }
 
     // Wait for Anime-Sama's async account/history restore (window.asHisto.pret) so we read
     // the actual saved episode instead of transient index 0 (Episode 1)!

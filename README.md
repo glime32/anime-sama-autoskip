@@ -25,7 +25,7 @@ To work on the code, use "Load unpacked" and pick the cloned folder.
 - Reads the new position after each skip. If the player did not move, it tries again three times.
 - Keeps your volume, quality, player, language and full screen from one episode to the next.
 
-`F` toggles full screen, `U` undoes the last skip.
+`F` toggles full screen, `U` undoes the last skip. In full screen, `H` (or the crossed-out eye, top left) leaves nothing but the picture and its subtitles, through pauses, skips and the next episodes; `H` again, or leaving full screen, brings everything back.
 
 Limits: MP4 players without HLS are not listened to, and an eyecatch that changes with every episode has to come from a database.
 

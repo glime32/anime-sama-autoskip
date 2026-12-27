@@ -55,4 +55,5 @@ node tests/banc/noter.mjs données/ . --sans-avance
 ## Raccourcis
 
 - `F` : plein écran persistant (survit aux transitions d'épisodes).
+- `H`, en plein écran (ou l'œil barré, en haut à gauche) : il ne reste que l'image et ses sous-titres, même en pause, après un saut ou à l'épisode suivant. `H` encore, ou la sortie du plein écran, fait tout revenir.
 - `U` : annuler le dernier saut effectué.

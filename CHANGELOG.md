@@ -1,5 +1,14 @@
 # Journal
 
+## 2.7.10 · Rien que l'image · 27/12/2026
+
+### Nouveau
+- En plein écran, l'œil barré en haut à gauche (ou la touche H) enlève tout ce qui se pose sur l'image : boutons et barre du lecteur, voile sombre, « Télécharger », nos propres boutons et bandeaux, ceux des autres extensions (Upscaler), pointeur. Rien ne revient en pause, quand la souris bouge, après un saut ou à l'épisode suivant. Les sous-titres restent.
+- H encore, ou la sortie du plein écran, fait tout revenir ; le plein écran suivant repart avec tout. Clavier, clic sur la vidéo et sauts marchent pareil pendant ce temps.
+
+### Banc
+- tests/e2e/cacher.mjs : tout ce qui montre d'habitude quelque chose, sur Vidmoly, Uqload et VOE, par les touches et par les boutons.
+
 ## 2.7.9 · Un trait sous la barre · 26/12/2026
 
 ### Changé

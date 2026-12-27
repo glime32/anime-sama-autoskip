@@ -70,6 +70,30 @@
   }
   document.addEventListener('playing', hideControlsSoon, true);
 
+  // --- tout caché en plein écran : la vidéo et ses sous-titres restent seuls, quoi que le lecteur affiche ensuite.
+  // Les parents de la vidéo restent visibles : c'est à eux que vont le clavier et les clics. Les boutons des autres
+  // extensions sont souvent posés hors de body.
+  const SUBS = '.jw-captions, .vjs-text-track-display, .plyr__captions';
+  const NU = `html[data-as-nu], html[data-as-nu] * { cursor: none !important; }
+    html[data-as-nu] *:not(video, ${SUBS}, :is(${SUBS}) *, :has(video, ${SUBS})) { visibility: hidden !important; opacity: 0 !important; transition: none !important; }
+    html[data-as-nu] :has(video)::before, html[data-as-nu] :has(video)::after { opacity: 0 !important; }
+    html[data-as-nu] video::-webkit-media-controls { display: none !important; }`;
+  let bareSheet = null;
+  function setBare(on) {
+    if (on && !bareSheet) {
+      bareSheet = new CSSStyleSheet();
+      bareSheet.replaceSync(NU);
+    }
+    if (on && !document.adoptedStyleSheets.includes(bareSheet)) document.adoptedStyleSheets.push(bareSheet);
+    document.documentElement.toggleAttribute('data-as-nu', on);
+    // Un bouton caché garderait le clavier un instant, puis le perdrait
+    const a = document.activeElement;
+    if (on && a && !a.contains(getVideoEl())) a.blur();
+  }
+  // Rien ne doit apparaître avant le premier ordre de la page : cadre qui change d'adresse pendant que tout est caché, ou
+  // épisode suivant mis à l'écran avant d'avoir fini de charger
+  if (['as-nu', 'as-preload-frame'].includes(window.name)) setBare(true);
+
   // --- Vidmoly Anime-Sama 3s logo auto-skip ---
   function syncSiteIntroStyle() {
     if (skipSiteIntroEnabled) {
@@ -874,6 +898,11 @@
           try { plyr.pause(); break; } catch {}
         }
         if (video) video.pause();
+        break;
+      }
+
+      case 'BARE': {
+        setBare(Boolean(payload?.on));
         break;
       }
 

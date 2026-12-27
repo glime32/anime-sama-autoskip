@@ -884,7 +884,7 @@
     },
     ACTIVATE_PRELOADED(p) {
       preloading = false;
-      window.name = '';
+      if (window.name === 'as-preload-frame') window.name = '';
       clearTimeout(warm.timer);
       episodeIndex = typeof p?.episodeIndex === 'number' ? p.episodeIndex : episodeIndex;
       durationTold = 0;
@@ -974,6 +974,7 @@
       if (!configured && !preloading) later(callPage, 3000);
       configured = true;
     }
+    toMain('BARE', { on: Boolean(ev.data.bare) });
     orders[ev.data.command]?.(ev.data.payload);
   });
 
@@ -987,6 +988,7 @@
       if (!e.repeat) toHost('REQUEST_HOST_FULLSCREEN', { toggle: true });
     } else if (k === 'u') toHost('REQUEST_UNDO_KEY', {});
     else if (k === 's') orders.SKIP_HERE();
+    else if (k === 'h' && !e.repeat) toHost('TOGGLE_BARE', {});
   }, { capture: true });
 
   mo = new MutationObserver(() => {
