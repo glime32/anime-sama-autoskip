@@ -61,5 +61,8 @@
     return got >= (end - start) * 0.9;
   }
 
-  globalThis.asViewing = { createViewing, merge, presumedSeen };
+  // Un premier épisode rejoue la fin de la saison d'avant : ce qu'il en a vu est noté sous la clé de cette saison-là
+  const originKey = (listenKey, from) => (from.saison ? listenKey.replace(/:s\d+/, `:s${from.saison}`) : listenKey);
+
+  globalThis.asViewing = { createViewing, merge, presumedSeen, originKey };
 })();

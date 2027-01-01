@@ -2,7 +2,7 @@
 // à l'écran est comparé à la vérité (tests/banc/verite-repetes.json, et src/data pour l'opening).
 //   node tests/e2e/resumes.mjs my-hero-academia/saison4 38408 [--lecteur Vidmoly] [--images dossier] CAS…
 // Cas : 3            épisode 3, du début jusqu'après l'opening
-//       3:s:45       pareil, avec la touche S à 45 s
+//       3:s:45       pareil, avec la touche S à 45 s ; au-delà de 100 s, on part 12 s avant
 //       5:fleche     deux flèches droites juste avant l'opening
 //       6:apres      le résumé qui suit l'opening, en partant juste avant lui ; s'il n'y en a pas, les 35 s d'après
 // Dans l'ordre : un épisode joué à moitié ne compte plus comme vu, et le résumé du suivant reste alors à l'écran.
@@ -14,6 +14,7 @@ const args = process.argv.slice(2);
 const option = (nom, defaut) => { const i = args.indexOf(nom); return i < 0 ? defaut : args.splice(i, 2)[1]; };
 const voulu = option('--lecteur', null);
 const images = option('--images', null);
+const jusque = Number(option('--jusque', 0)); // s'arrêter là plutôt qu'après l'opening
 const [chemin, mal, ...cas] = args;
 const racine = path.resolve(import.meta.dirname, '../..');
 const mesures = JSON.parse(fs.readFileSync(`${racine}/src/data/${mal}.json`, 'utf8')).episodes;
@@ -72,7 +73,7 @@ try {
     if (!l) { console.log(`${ep} : lecteur muet`); rates++; continue; }
     // D'où l'on part : juste avant ce qu'on veut voir, pour ne pas jouer quatre minutes d'épisode
     const suite = repete.find(([a]) => a > f.op.end - 1);
-    const depart = geste === 'fleche' ? f.op.start - 7 : geste === 'apres' ? (suite ? suite[0] : f.op.end) - 6 : 0;
+    const depart = geste === 'fleche' ? f.op.start - 7 : geste === 'apres' ? (suite ? suite[0] : f.op.end) - 6 : geste === 's' && quand > 100 ? quand - 12 : 0;
     if (depart) {
       await js(l, `document.querySelector('video').currentTime = ${depart}`);
       await attendre(2500);
@@ -82,7 +83,7 @@ try {
     await js(page, `document.getElementById('playerDF').focus()`);
     await js(l, `document.querySelector('.jwplayer, .video-js, video')?.focus()`);
     // Un résumé peut aussi suivre l'opening
-    const bout = Math.max(f.op.end + (geste === 'apres' && !suite ? 35 : 0), ...repete.map(([, b]) => b));
+    const bout = jusque || Math.max(f.op.end + (geste === 'apres' && !suite ? 35 : 0), ...repete.map(([, b]) => b));
     const but = bout + 4;
     const boutons = [];
     let fait = false;

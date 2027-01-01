@@ -80,7 +80,7 @@ if (cas === 'pause') {
 }
 const h = await ouvrirHelium({
   extension: cas === 'pause' ? `${dossier},${autre}` : dossier, limiteSec: 115, lectureLibre: false, surErreur: (e) => dire('ERREUR', String(e).slice(0, 300)),
-  options: [`--host-resolver-rules=MAP * 127.0.0.1:${serveur.address().port}`, '--ignore-certificate-errors', '--disable-component-update', '--disable-background-networking']
+  options: [...(cas === 'muette' ? ['--autoplay-policy=user-gesture-required'] : []), `--host-resolver-rules=MAP * 127.0.0.1:${serveur.address().port}`, '--ignore-certificate-errors', '--disable-component-update', '--disable-background-networking']
 });
 const { js, page, cdp } = h;
 const pastille = () => js(page, `document.getElementById('asStatusChip')?.textContent`);
@@ -157,6 +157,59 @@ try {
   const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
   const moi = (await h.cibles()).find((c) => c.type === 'page' && c.url.includes(SAISON)).targetId;
   let tics = null;
+  if (cas === 'muette') {
+    await cdp('Target.activateTarget', { targetId: moi });
+    await attendre(1500);
+    const de = await lecteur();
+    verifier('lancée seule, muette', de?.joue && de?.muet, de);
+    await cdp('Target.activateTarget', { targetId });
+    await attendre(1500);
+    dire('cachée :', JSON.stringify(await lecteur()));
+    // « Muet » retenu par erreur avant la 2.8.2
+    await js(await fond(), `chrome.storage.local.set({ as_player_prefs_v1: { volume: 0.8, muted: true } })`, 3000);
+    poser(apres);
+    cdp('Runtime.evaluate', { expression: 'chrome.runtime.reload()' }, await fond(), 1000);
+    await attendre(9000);
+    verifier('version neuve en service', (await numero()) === JSON.parse(fs.readFileSync(`${apres}/manifest.json`, 'utf8')).version, await numero());
+    dire('cachée, après la mise à jour :', JSON.stringify(await lecteur()));
+    await cdp('Target.activateTarget', { targetId: moi });
+    await attendre(5000);
+    const devant = await lecteur();
+    verifier('revenue devant : pas de son sans geste', !devant?.joue || devant.muet, devant);
+    await cdp('Target.activateTarget', { targetId });
+    await attendre(5000);
+    const derriere = await lecteur();
+    verifier('cachée de nouveau : arrêtée', derriere?.joue === false, derriere);
+    const retenu = async () => js(await fond(), `chrome.storage.local.get('as_player_prefs_v1').then((o) => o.as_player_prefs_v1)`, 3000);
+    verifier('« muet » retenu par erreur : réparé', (await retenu())?.muted === false, await retenu());
+    await cdp('Target.activateTarget', { targetId: moi });
+    await attendre(1500);
+    await cliquer();
+    await attendre(1500);
+    const touchee = await lecteur();
+    verifier('son premier clic rend le son', touchee?.muet === false && (await retenu())?.muted === false, [touchee, await retenu()]);
+    throw null;
+  }
+  if (cas === 'cachee') {
+    if ((await lecteur())?.joue) await cliquer();
+    await attendre(800);
+    // Compté dans le cadre : une lecture d'un instant se verrait aussi
+    await lecteur('window.departs = 0; v.addEventListener("play", () => window.departs++)');
+    await cdp('Target.activateTarget', { targetId });
+    await attendre(800);
+    const de = await lecteur();
+    poser(apres);
+    cdp('Runtime.evaluate', { expression: 'chrome.runtime.reload()' }, await fond(), 1000);
+    await attendre(9000);
+    verifier('version neuve en service', (await numero()) === JSON.parse(fs.readFileSync(`${apres}/manifest.json`, 'utf8')).version, await numero());
+    verifier('page cachée', await js(page, 'document.hidden'), null);
+    await cdp('Target.activateTarget', { targetId: moi });
+    await attendre(5000);
+    const a = await lecteur('window.vus = window.departs');
+    const departs = await js([...liaisons.values()].pop(), 'window.vus');
+    verifier('aucune lecture lancée', a?.joue === false && departs === 0 && Math.abs(a.t - de.t) < 0.1, { de, a, departs });
+    throw null;
+  }
   if (cas === 'gelee') {
     await cdp('Target.activateTarget', { targetId });
     await attendre(800);

@@ -909,8 +909,9 @@
       case 'SET_VOLUME': {
         const vol = payload?.volume;
         const muted = payload?.muted;
-        if (typeof vol === 'number' && Number.isFinite(vol)) {
-          const clamped = Math.max(0, Math.min(1, vol));
+        const clamped = Math.max(0, Math.min(1, vol));
+        // JW Player remet le son dès qu'on règle son volume, même au même : sans geste, le navigateur arrête alors la vidéo
+        if (typeof vol === 'number' && Number.isFinite(vol) && !(video && Math.abs(video.volume - clamped) < 0.005)) {
           if (jw && typeof jw.setVolume === 'function') {
             try { jw.setVolume(Math.round(clamped * 100)); } catch {}
           }
@@ -966,7 +967,7 @@
       case 'DISMISS_RESUME_PROMPT': {
         const noBtn = document.getElementById('resume-no');
         if (noBtn) noBtn.click();
-        else document.getElementById('resume-overlay')?.remove();
+        else document.querySelector('#resume-overlay, .uqrs')?.remove();
         break;
       }
 

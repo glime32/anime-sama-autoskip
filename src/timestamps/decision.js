@@ -95,6 +95,10 @@ export function decide({ found, base: told, duration }) {
   if (recap && recap.end - recap.start < 6) recap = null;
   if (recap) recap.mergesIntoOp = Boolean(opening && opening.start - recap.end <= 3.5 && opening.start >= recap.end - 0.5);
 
+  // La présentation du monde, redite sur d'autres images plus loin que le résumé (5x01) : proposée, jamais sautée d'office
+  const narration = found.narration && !(recap && found.narration.start < recap.end) ? seg(found.narration, 'phrases', 0.9) : null;
+  if (narration) say('narration', narration, `${found.narration.phrases} phrases déjà dites avant un opening`);
+
   // Résumé juste après l'opening
   let postOpRecap = null;
   if (opening) {
@@ -158,7 +162,7 @@ export function decide({ found, base: told, duration }) {
   // Un générique venu d'une base seule reste jugé comme en direct (passages.js) : ses rivales restent donc visibles
   const rivals = (list) => (list || []).map((s) => (check.valid ? moved(s, check.shift) : s));
   return {
-    duration: round2(duration), recap, opening, postOpRecap, intermissions, ending, postCredits, preview, repeats: proven,
+    duration: round2(duration), recap, narration, opening, postOpRecap, intermissions, ending, postCredits, preview, repeats: proven,
     meta: {
       ...(base.meta || {}), analysed: true, baseValid: check.valid, baseShift: round2(check.shift),
       opConflictCandidates: rivals(base.meta?.opConflictCandidates), edConflictCandidates: rivals(base.meta?.edConflictCandidates)

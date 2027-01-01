@@ -90,7 +90,10 @@ let prefetchChain = Promise.resolve();
 // ne serait plus sauté après une mise à jour. Avant la 2.1.0, l'ancien script ne sait pas s'effacer.
 chrome.runtime.onInstalled.addListener(async ({ reason, previousVersion }) => {
   await chrome.storage.local.remove(['as_ts_cache_v1', 'as_ts_cache_v2', 'as_ts_cache_v3', 'as_catalog_dyn_v1', 'as_recap_fp_v1', 'as_theme_fp_v1', 'as_filler_v1']);
-  if (reason !== 'update' || (previousVersion || '').localeCompare('2.1.0', 'en', { numeric: true }) < 0) return;
+  const before = (v) => (previousVersion || '').localeCompare(v, 'en', { numeric: true }) < 0;
+  // Jusque-là, un son coupé par le navigateur ou le lecteur était retenu comme son choix
+  if (reason === 'update' && before('2.7.12')) await savePlayerPrefs({ muted: false });
+  if (reason !== 'update' || before('2.1.0')) return;
   const { matches } = chrome.runtime.getManifest().content_scripts.find((c) => c.js.includes('src/content/host-controller.js'));
   await renewPages((await chrome.tabs.query({ url: matches })).filter((t) => !t.discarded).map((t) => t.id));
 });

@@ -33,6 +33,7 @@ if (scene === 'silence') nav.envoyer = ((vrai) => async (m, s) => (m.type === 'A
 
 page.doc.getElementById('playerDF').parentNode.requestFullscreen();
 lancer();
+page.lecteur.toucher('pointerdown', { composedPath: () => [{ getAttribute: () => 'jw-slider-volume', contains: () => false }] });
 page.lecteur.video.volume = 0.4;
 page.lecteur.evt('volumechange');
 if (scene === 'alarme') { await nav.passer(3000); nav.sonner(); await nav.passer(5000); }

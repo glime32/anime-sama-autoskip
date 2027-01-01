@@ -2,7 +2,7 @@
 // scène-là ne doit pas être sautée.
 import '../content/viewing.js';
 
-const { merge, presumedSeen } = globalThis.asViewing;
+const { merge, presumedSeen, originKey } = globalThis.asViewing;
 const SEEN = 'as_vus_v1:';
 const WRONG = 'as_faux_v1:';
 const KEPT = 40;
@@ -41,8 +41,11 @@ export async function applyWatched(fused, listenKey, episode, ahead = false) {
   if (!listenKey) return;
   await chain;
   const [seen, wrong] = await Promise.all([read(SEEN + listenKey), read(WRONG + listenKey)]);
+  const earlier = fused.repeats?.find((r) => r.from.saison)?.from;
+  const before = earlier ? await read(SEEN + originKey(listenKey, earlier)) : null;
   for (const r of fused.repeats || []) {
-    r.seen = r.from.ep === episode || presumedSeen(seen[r.from.ep], r.from.at, r.from.at + r.end - r.start, ahead && r.from.ep === episode - 1);
+    const { saison, ep, at } = r.from;
+    r.seen = (!saison && ep === episode) || presumedSeen((saison ? before : seen)[ep], at, at + r.end - r.start, ahead && (saison ? episode === 1 : ep === episode - 1));
   }
   fused.meta.wrong = [...new Set([...(wrong[episode] || []), ...(wrong[episode - 1] || []).filter((k) => REPEATS.includes(k))])];
 }

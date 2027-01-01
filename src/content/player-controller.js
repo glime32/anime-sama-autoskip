@@ -53,7 +53,7 @@
   let episodeIndex = null;
   let configured = false;
   let siteIntro = false;
-  let settingVolume = false;
+  let settingVolume = null;
   let durationTold = 0;
   let dismissResumeUntil = 0;
 
@@ -184,16 +184,69 @@
     if (preloading || !state.playerPrefs || !state.settings) return;
     if (keepsSound && video) {
       keepsSound = false;
-      const his = { volume: Math.round(video.volume * 1000) / 1000, muted: Boolean(video.muted) };
-      state.playerPrefs = { ...state.playerPrefs, ...his };
-      toHost('VOLUME_CHANGED', his);
+      // Muet sans qu'il l'ait choisi : le navigateur avait refusé le son, et le refuserait encore
+      if (video.muted && !state.playerPrefs.muted) quiet = true;
+      else keepSound();
     }
-    if (!quiet && state.settings.preserveVolume && typeof state.playerPrefs.volume === 'number') {
-      settingVolume = true;
-      toMain('SET_VOLUME', { volume: state.playerPrefs.volume, muted: Boolean(state.playerPrefs.muted) });
-      later(() => { settingVolume = false; }, 350);
+    if (!quiet && state.settings.preserveVolume && (typeof state.playerPrefs.volume === 'number' || (video?.muted && !state.playerPrefs.muted))) {
+      setSound(state.playerPrefs.volume, state.playerPrefs.muted);
     }
     applyQuality();
+  }
+
+  // --- son : seul un appui sur le bouton du son compte comme son choix. Coupé par le navigateur, par le lecteur ou par nous
+  // (quiet), il revient à son premier geste.
+
+  let soundTimer = null;
+  function setSound(volume, muted) {
+    settingVolume = { muted: Boolean(muted), wasMuted: Boolean(video?.muted) };
+    toMain('SET_VOLUME', { volume, muted: Boolean(muted) });
+    clearTimeout(soundTimer);
+    soundTimer = later(() => { settingVolume = null; }, 400);
+  }
+  function keepSound() {
+    const his = { volume: Math.round(video.volume * 1000) / 1000, muted: Boolean(video.muted) };
+    state.playerPrefs = { ...state.playerPrefs, ...his };
+    toHost('VOLUME_CHANGED', his);
+  }
+  function soundBack() {
+    if (!quiet) return;
+    quiet = false;
+    setSound(state.playerPrefs?.volume, state.playerPrefs?.muted);
+  }
+
+  let soundHeld = false;
+  let soundAt = -Infinity;
+  const onSoundButton = () => soundHeld || performance.now() - soundAt < 1500;
+  function isSoundButton(e) {
+    if (e.type === 'keydown') return ['m', 'M', 'ArrowUp', 'ArrowDown'].includes(e.key);
+    for (const el of e.composedPath?.() || []) {
+      // Les boutons d'origine du navigateur sont dans la vidéo même
+      if (el === video) return Boolean(video.controls);
+      if (!el.getAttribute || el.contains(video)) return false;
+      if (/volume|mute|muet|sound|\bson\b/i.test(['class', 'data-plyr', 'aria-label'].map((a) => el.getAttribute(a)).join(' '))) return true;
+    }
+    return false;
+  }
+  for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'touchend', 'keydown', 'wheel']) {
+    listen(document, type, (e) => {
+      if (!e.isTrusted) return;
+      const now = performance.now();
+      if (type === 'wheel') soundAt = now;
+      else if (type === 'pointerdown' || type === 'keydown') {
+        const sound = isSoundButton(e);
+        soundHeld = sound && type === 'pointerdown';
+        soundAt = sound ? now : -Infinity;
+      } else if (soundHeld) {
+        soundHeld = type === 'pointercancel';
+        soundAt = now;
+      }
+      // Au doigt, Chromium ne compte pas l'appui comme un geste, seulement le lever ; rendre le son trop tôt arrête la vidéo
+      if (!quiet || !['pointerdown', 'touchend', 'keydown'].includes(type) || navigator.userActivation?.isActive === false) return;
+      // Sur le bouton du son, le lecteur le remet lui-même : le faire aussi le recouperait
+      if (onSoundButton()) later(soundBack, 500);
+      else soundBack();
+    }, { capture: true, passive: true });
   }
   function applyQuality() {
     if (!state.settings?.enabled) return;
@@ -421,6 +474,18 @@
     globalThis.journal?.vider?.();
   });
 
+  // « Reprendre la lecture ? » (Vidmoly, Uqload). Vidmoly la pose à la première image, après son propre ménage : elle restait
+  // devant l'épisode jusqu'à la pause suivante (27/12). Enlevée sans toucher à ses boutons : « Recommencer » perd la place.
+  const RESUME = '#resume-overlay, .uqrs';
+  function dropResume(t) {
+    const box = document.querySelector(RESUME);
+    if (!box) return;
+    const [, clock] = box.textContent.match(/(\d+(?::\d\d)+)\s*\//) || [];
+    const kept = clock ? clock.split(':').reduce((s, x) => s * 60 + Number(x), 0) : 0;
+    const there = !siteIntro && !video.paused && !video.seeking && video.readyState >= 3 && t >= kept - 30;
+    if (there || dismissResumeUntil > performance.now()) box.remove();
+  }
+
   let slow = 0;
   let aimed = null;
   function tick() {
@@ -431,7 +496,7 @@
       durationTold = duration;
       toHost('VIDEO_METADATA', { duration });
     }
-    if (dismissResumeUntil > performance.now() && document.getElementById('resume-overlay')) toMain('DISMISS_RESUME_PROMPT', {});
+    dropResume(t);
     if (siteIntro || video.readyState < 2) {
       if (!skipper.pending) return;
     }
@@ -555,7 +620,7 @@
       if (video.seeking || Math.abs(video.currentTime - target) < 3) return;
       Object.assign(warm, { ready: false, held: 0 });
     }
-    if (document.getElementById('resume-overlay')) toMain('DISMISS_RESUME_PROMPT', {});
+    if (document.querySelector(RESUME)) toMain('DISMISS_RESUME_PROMPT', {});
     if (!video.muted || video.volume !== 0) {
       video.muted = true;
       video.volume = 0;
@@ -676,6 +741,11 @@
     listen(v, 'pause', () => {
       if (preloading) return;
       viewing.stop(v.currentTime);
+      // Son rendu trop tôt à une vidéo partie muette : le navigateur l'arrête
+      if (wantsPlay && settingVolume?.wasMuted && !settingVolume.muted && navigator.userActivation?.isActive === false) {
+        playQuietly({ name: 'NotAllowedError', message: 'arrêtée en rendant le son' });
+        return;
+      }
       log('pause');
       // Un lecteur qui lâche se met aussi en pause : ce n'est pas lui
       later(() => { if (v.paused && !broken) wantsPlay = false; }, 400);
@@ -684,6 +754,8 @@
       if (preloading) return;
       wantsPlay = true;
       log('lecture');
+      // Relancée par lui hors de la page : notification du téléphone, casque
+      if (navigator.userActivation?.isActive) soundBack();
       applyPrefs();
     });
     listen(v, 'error', () => {
@@ -697,8 +769,11 @@
     listen(v, 'ratechange', howChanged);
     listen(v, 'volumechange', () => {
       howChanged();
-      if (preloading || settingVolume || siteIntro || quiet) return;
-      toHost('VOLUME_CHANGED', { volume: Math.round(v.volume * 1000) / 1000, muted: Boolean(v.muted) });
+      if (preloading || siteIntro || settingVolume?.muted === Boolean(v.muted)) return;
+      if (onSoundButton()) {
+        quiet = false;
+        keepSound();
+      } else if (v.muted && !state.playerPrefs?.muted && state.settings?.preserveVolume) quiet = true;
     });
     if (v.readyState >= 1) metadata();
   }
@@ -767,7 +842,7 @@
   }
   const forgetResume = () => {
     dismissResumeUntil = performance.now() + 8000;
-    if (document.getElementById('resume-overlay')) toMain('DISMISS_RESUME_PROMPT', {});
+    document.querySelector(RESUME)?.remove();
   };
 
   // On arrive ici tout seul, par un changement de page ou de lecteur : personne n'a appuyé sur lecture, on le fait.
@@ -777,7 +852,6 @@
     if (starting) return;
     wantsPlay = true;
     const asked = performance.now();
-    let refused = false;
     const push = () => {
       const waited = performance.now() - asked;
       const runs = video && !video.paused && video.readyState >= 3;
@@ -787,33 +861,25 @@
         toHost('STARTED', {});
       } else if (!video || video.paused) {
         toMain('PLAY', {});
-        if (video?.readyState >= 2) video.play().catch((e) => {
-          if (!refused) log('lecture_refusee', { texte: `${e.name} : ${e.message}` }, 'alerte');
-          refused = true;
-        });
+        if (video?.readyState >= 2) video.play().catch(playQuietly);
       }
     };
     starting = every(push, 300);
     push();
   }
 
-  // Le navigateur refuse le son tant qu'il n'a touché à rien dans la page : muet vaut mieux qu'arrêté, et son premier
-  // geste rend le son
+  // Le navigateur refuse le son tant qu'il n'a touché à rien dans la page : muet vaut mieux qu'arrêté
   function playQuietly(e) {
-    log('lecture_refusee', { texte: `${e.name} : ${e.message}`.slice(0, 90) }, 'alerte');
-    if (e.name !== 'NotAllowedError' || quiet || !video) return;
+    if (e.name !== 'NotAllowedError' || !video || (quiet && video.muted)) return;
+    if (!quiet) {
+      log('lecture_refusee', { texte: `${e.name} : ${e.message}`.slice(0, 90) }, 'alerte');
+      toHost('QUIET', {});
+    }
     quiet = true;
-    toMain('SET_VOLUME', { muted: true });
+    setSound(undefined, true);
     video.muted = true;
     toMain('PLAY', {});
     video.play().catch(() => {});
-    const back = () => {
-      if (!quiet) return;
-      toMain('SET_VOLUME', { volume: state.playerPrefs?.volume ?? 1, muted: Boolean(state.playerPrefs?.muted) });
-      later(() => { quiet = false; }, 400);
-    };
-    for (const type of ['pointerdown', 'keydown']) listen(document, type, back, { capture: true, once: true });
-    toHost('QUIET', {});
   }
 
   const orders = {
@@ -898,13 +964,11 @@
 
       const volume = typeof state.playerPrefs?.volume === 'number' ? state.playerPrefs.volume : 1;
       const muted = Boolean(state.playerPrefs?.muted);
-      settingVolume = true;
-      toMain('SET_VOLUME', { volume, muted });
+      setSound(volume, muted);
       if (video) {
         video.muted = muted;
         video.volume = volume;
       }
-      later(() => { settingVolume = false; }, 400);
       applyQuality();
 
       // Le lecteur a parfois sa propre reprise : on repart d'où l'épisode doit commencer

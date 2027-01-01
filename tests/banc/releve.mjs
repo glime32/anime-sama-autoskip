@@ -36,8 +36,9 @@ export function lettres(im) {
   return Uint16Array.from(out);
 }
 
-async function relever(chemin, ep, dossier) {
-  const { segments, referer } = await lirePlaylist(await adresse(chemin, ep));
+async function relever(chemin, ep, dossier, jusque) {
+  const { segments: tous, referer } = await lirePlaylist(await adresse(chemin, ep));
+  const segments = tous.filter((s) => s.debut < jusque);
   const base = `${dossier}/${ep}`;
   const ff = spawn('nice', ['-n', '19', 'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-threads', '1',
     // Deux images par seconde suffisent : celles dont aucune autre ne dépend ne sont pas décodées
@@ -80,6 +81,8 @@ async function relever(chemin, ep, dossier) {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
+  const i = args.indexOf('--jusque');
+  const jusque = i < 0 ? Infinity : Number(args.splice(i, 2)[1]); // les premières secondes seulement : 8 Mo au lieu de 100
   const aFaire = [];
   while (args.length) {
     const [chemin, dossier, plage] = args.splice(0, 3);
@@ -94,7 +97,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     await rienNeJoue();
     const debut = Date.now();
     try {
-      const octets = await relever(chemin, ep, dossier);
+      const octets = await relever(chemin, ep, dossier, jusque);
       console.log(`${chemin} e${ep} : ${(octets / 1e6).toFixed(0)} Mo, ${Math.round((Date.now() - debut) / 1000)} s`);
     } catch (e) { rates++; console.log(`${chemin} e${ep} : raté, ${e.message}`); }
   }

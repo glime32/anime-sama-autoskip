@@ -15,6 +15,8 @@
   // s'efface dès que le nouveau s'annonce.
   const life = new AbortController();
   const listen = (target, type, fn, opts = {}) => target.addEventListener(type, fn, { ...opts, signal: life.signal });
+  // Tout était caché : la 2.7.10 l'oublie en s'effaçant
+  let bare = Boolean(document.querySelector('.ct-lecteur.as-nu'));
   document.dispatchEvent(new Event('as-autoskip-releve'));
   listen(document, 'as-autoskip-releve', () => {
     life.abort();
@@ -22,7 +24,6 @@
     destroyPreloader();
     dropRescue();
     for (const el of [hudRoot, nextBannerEl, cornerFsBtn, missBtn, bareBtn, statusChipEl, kindEl]) el?.remove();
-    getPlayerContainer()?.classList.remove('as-nu');
   });
 
   const HOST_BRIDGE = 'AS_HOST_BRIDGE_2';
@@ -529,9 +530,9 @@
     }
   }
 
-  // --- plus rien sur l'image, quoi qu'il arrive : épisode suivant, secours et page de la saison suivante compris. H ou la
-  // sortie du plein écran font tout revenir. Chaque ordre envoyé à un lecteur lui dit s'il doit se cacher.
-  let bare = false;
+  // --- plus rien sur l'image, quoi qu'il arrive : épisode suivant, secours, mise à jour et page de la saison suivante
+  // compris. H fait tout revenir, et sortir du plein écran plus d'une minute aussi (CAC2). Chaque ordre
+  // envoyé à un lecteur lui dit s'il doit se cacher.
   const isBare = () => Boolean(bare && document.fullscreenElement && [getPlayerContainer(), getActiveIframe()].includes(document.fullscreenElement));
   function applyBare() {
     const iframe = getActiveIframe();
@@ -547,8 +548,13 @@
     giveKeyboard();
   }
 
+  let left = Infinity;
   listen(document, 'fullscreenchange', () => {
     const active = isHostFullscreen();
+    if (active) {
+      if (Date.now() - left > 60000) bare = false;
+      left = Infinity;
+    }
     const container = getPlayerContainer();
     if (container) container.classList.toggle('as-is-fullscreen', active);
     applyBare();
@@ -566,7 +572,7 @@
         if (thrown && !screen.retried && !document.fullscreenElement) {
           screen.retried = true;
           backToFullscreen();
-        } else if (!document.fullscreenElement) bare = false;
+        } else if (!thrown && !document.fullscreenElement) left = Date.now() - 150;
       }, 150);
     }
     publishTabStatus();
@@ -860,7 +866,7 @@
     watched.ranges.push(...ranges);
   }
   function judgeSeen(pre) {
-    const here = (pre.timestamps?.repeats || []).filter((r) => watched.key === `${pre.descriptor?.listenKey}:${r.from.ep}`);
+    const here = (pre.timestamps?.repeats || []).filter((r) => pre.descriptor?.listenKey && watched.key === `${globalThis.asViewing.originKey(pre.descriptor.listenKey, r.from)}:${r.from.ep}`);
     const missed = here.filter((r) => r.seen && !globalThis.asViewing.presumedSeen(watched.ranges, r.from.at, r.from.at + r.end - r.start));
     if (!missed.length) return;
     for (const r of missed) r.seen = false;
@@ -1078,10 +1084,7 @@
     stop.abort();
     const ms = Date.now() - asked;
     if (isHostFullscreen()) say('plein_ecran_repris', { ms });
-    else {
-      bare = false;
-      say('plein_ecran_refuse', { ms, par_lui: touched, texte: refused }, 'alerte');
-    }
+    else say('plein_ecran_refuse', { ms, par_lui: touched, texte: refused }, 'alerte');
   }
 
   // Donne au service worker les adresses des épisodes voisins, pour qu'il les écoute à l'avance
@@ -1538,11 +1541,13 @@
 
       case 'VOLUME_CHANGED': {
         if (settings?.preserveVolume && payload) {
+          // Tout de suite : un ordre parti avant la réponse rendrait l'ancien son au lecteur
+          playerPrefs = { ...playerPrefs, volume: payload.volume, muted: Boolean(payload.muted) };
           const resp = await sendRuntime({
             type: MSG.SAVE_PLAYER_PREFS,
             prefs: { volume: payload.volume, muted: Boolean(payload.muted) }
           });
-          playerPrefs = resp?.prefs || { ...playerPrefs, volume: payload.volume, muted: Boolean(payload.muted) };
+          playerPrefs = resp?.prefs || playerPrefs;
         }
         break;
       }
@@ -1722,5 +1727,6 @@
     }
   }
 
+  applyBare();
   init();
 })();

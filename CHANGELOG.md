@@ -1,5 +1,41 @@
 # Journal
 
+## 2.7.12 · La narration du début · 01/01/2027
+
+### Corrigé
+- Son coupé après une pause ou une mise à jour : lancée seule et refusée par le navigateur, la lecture part muette et le premier geste rend le son.
+- Seul un appui sur le bouton du son (ou M, les flèches haut et bas, la molette) compte comme un choix. Avant, un lecteur coupé par le navigateur, par lui-même ou pendant une mise à jour était retenu « muet », et chaque épisode s'ouvrait sans le son.
+- Le lecteur garde le dernier réglage fait dans la page. Avant, il remettait à chaque lecture celui du chargement : le son rendu au bouton était recoupé après chaque pause.
+- Une vidéo coupée sans qu'il l'ait voulu retrouve son volume au premier toucher, ou quand elle est relancée par la notification du téléphone.
+- « Muet » choisi pour de bon : l'épisode démarre. Le volume réglé juste avant remettait le son un instant, et le navigateur arrêtait la vidéo.
+- À la mise à jour, « muet » est effacé une fois des réglages.
+
+### Banc
+- tests/unit/son.test.mjs, et tests/e2e/son-reel.mjs : le vrai site avec la règle de lecture automatique d'Android et un écran tactile. Vidmoly et Uqload.
+
+### Corrigé
+- La présentation du monde (« Nous vivons dans une société surhumaine ») revient de loin : un épisode n'était comparé qu'aux quatre d'avant. Il l'est maintenant aussi à ce qui précède l'opening de tous les épisodes d'avant, dans la saison ; le premier d'une saison, à ceux de la saison d'avant. Dans le 4x18, elle rejoue celle du 4x01 à l'image près : 46 s sautées, 0 avant.
+- Dans le 5x01, mêmes phrases mais images refaites : jamais sautée d'office. « Passer le résumé » (S) s'affiche de 4:21 à l'opening, et mène d'un coup après lui, à 6:49. La scène de classe qui précède, neuve, reste entière.
+
+### Banc
+- tests/banc/releve.mjs --jusque 150 : seulement les premières secondes de chaque épisode, 11 Mo au lieu de 100.
+
+## 2.7.11 · Caché pour de bon · 29/12/2026
+
+### Corrigé
+- Tout caché, une mise à jour de l'extension arrivée en plein écran faisait tout revenir. L'état passe maintenant de l'ancien script au nouveau.
+- Chassé du plein écran par une autre fenêtre (une page de pub), le retour se fait encore caché, même si le navigateur refuse d'abord de le rendre.
+- Sorti du plein écran et revenu dans la minute : toujours caché. Plus tard, tout est là.
+- « Reprendre la lecture ? » (Vidmoly, « Resume watching? » chez Uqload) restait devant l'épisode alors qu'il jouait déjà au bon endroit. Vidmoly la pose à la première image, juste après l'avoir ôtée ; elle attendait la pause suivante. Elle part maintenant dès que la lecture tourne à la bonne place, sans toucher à la position. Vidéo encore au début : elle reste, elle sert.
+- Premier épisode d'une saison : il rejoue parfois la fin de la saison d'avant, et personne ne l'y comparait. Dans le 5x01, 2 min 24 de résumé passaient en entier. Les morceaux prouvés sont maintenant sautés, et « Passer le résumé » (S) mène d'un coup à la suite. Pareil pour le 8x01 ; dans le 6x01, seulement le bouton : mêmes images, autre narration. La scène neuve qui suit, dans le 5x01, reste entière.
+
+### Banc
+- tests/banc/debuts.mjs : premier épisode d'une saison contre la fin de celle d'avant ; un original y porte sa saison (« 4x25 »), et c'est ce qu'il a vu de cette saison-là qui décide.
+- tests/e2e/place.mjs : Helium tué net en pleine lecture, rouvert, la place revient à 10 s près (correction dans l'extension Nouvel onglet).
+- tests/e2e/cacher.mjs --cas : remplaçant préparé pendant une pause (la scène du 27/12 à 23 h 08), lecteur relancé, autre lecteur, mise à jour, fenêtre par-dessus ; avec l'Upscaler allumé et éteint. Ce qui se montre même un instant pendant le remplacement compte comme raté.
+- Un lecteur relancé a la même adresse que l'ancien : l'essai regardait parfois le mauvais des deux.
+- tests/e2e/reprendre.mjs, la même scène avant et après : 32 s sans partir → 0,2 s. VOE et Earnvids n'ont pas cette fenêtre.
+
 ## 2.7.10 · Rien que l'image · 27/12/2026
 
 ### Nouveau

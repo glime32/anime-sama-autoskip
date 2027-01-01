@@ -12,7 +12,7 @@ n=0
 essai() {
   nom=$1; shift
   n=$((n + 1)); [ -z "${QUI:-}" ] || [ "$QUI" = $n ] || return 0
-  if sortie=$(timeout 320 node "$@" 2>&1); then echo "bon   $nom"; else echo "RATÉ  $nom"; rates=$((rates + 1)); fi
+  if sortie=$(timeout 380 node "$@" 2>&1); then echo "bon   $nom"; else echo "RATÉ  $nom"; rates=$((rates + 1)); fi
   printf '%s\n' "$sortie" | tail -n "${LIGNES:-3}" | cut -c1-260 | sed 's/^/        /'
 }
 case $1 in
@@ -37,7 +37,9 @@ case $1 in
     essai "Vidmoly et Uqload dans leur version HD" tests/e2e/hauteurs.mjs $S/saison6 6 --lecteurs Vidmoly,Uqload
     essai "mise à jour, page ouverte" tests/e2e/maj.mjs "$HOME/extensions/anime-sama-autoskip" ;;
   g)
-    for l in Vidmoly Uqload VOE; do essai "tout caché en plein écran, $l" tests/e2e/cacher.mjs $S/saison3 4 "$HOME/banc-autoskip/cacher" --lecteur $l --limite 120; done ;;
+    for l in Vidmoly Uqload VOE; do essai "tout caché en plein écran, $l" tests/e2e/cacher.mjs $S/saison3 4 "$HOME/banc-autoskip/cacher" --lecteur $l --limite 120
+      for c in discret relance lecteur maj chasse retour; do essai "tout caché, $l, $c" tests/e2e/cacher.mjs $S/saison3 4 "$HOME/banc-autoskip/cacher" --lecteur $l --cas $c --limite 170; done; done
+    for o in "Vidmoly" "Vidmoly --tot" "Vidmoly --laisser" "Uqload"; do essai "« Reprendre la lecture ? », $o" tests/e2e/reprendre.mjs $S/saison3 4 "$HOME/banc-autoskip/cacher" --lecteur $o; done ;;
   # Faux site et petite vidéo servis ici. AVANT : la version déjà dans la page (c'est elle qui se recharge) ; APRES : celle
   # qui arrive. Le défaut du 25/12 ne vient qu'une fois de temps en temps : FOIS passages, ENSEMBLE à la fois, ~70 s chacun,
   # et surtout sa cause, présente à chaque fois : l'ancien épisode redemandé au serveur.

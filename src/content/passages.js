@@ -88,7 +88,7 @@
     const why = (seg, kind) => [seg.official ? `musique ${seg.official}` : seg.source || 'base', seg.confidence, doubts[kind]].filter(Boolean).join(', ');
     const unproven = (kind) => (ts.repeats?.some((r) => r.kind === kind && !r.seen) ? 'original pas vu' : wrong.has(kind) ? 'défait par lui' : 'pas prouvé');
     const addRepeats = (kind) => repeats(kind).forEach((r) => add(kind, r.start, r.end, settings.skipRecap, {
-      lead: 0, why: `répété de l'épisode ${r.from.ep} à ${r.from.at} s, prouvé par ${r.proof || 'image et son'}`
+      lead: 0, why: `répété de l'épisode ${r.from.saison ? `${r.from.saison}x` : ''}${r.from.ep} à ${r.from.at} s, prouvé par ${r.proof || 'image et son'}`
     }));
     for (const kind of REPEATS) addRepeats(kind);
     // Le reste d'un résumé : pas prouvé, donc montré, avec un bouton qui mène d'un coup à la fin du résumé entier
@@ -100,6 +100,10 @@
       }
     };
     if (ts.recap) addRest('recap', ts.recap, ts.recap.start, ts.recap.mergesIntoOp && opening ? opening.start : ts.recap.end);
+    if (ts.narration) {
+      const { start, end } = ts.narration;
+      addRest('recap', ts.narration, start, opening && opening.start - end <= 6 ? opening.start : end);
+    }
     if (opening) add('opening', opening.start, opening.end, modeOf('opening', settings.skipOpening), { doubt: doubts.opening, exact: Boolean(opening.official), why: why(opening, 'opening') });
     if (ts.postOpRecap) addRest('post-op-recap', ts.postOpRecap, ts.postOpRecap.start, ts.postOpRecap.end);
     for (const m of ts.intermissions || []) {

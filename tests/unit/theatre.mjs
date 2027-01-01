@@ -16,22 +16,35 @@ export function version(etiquette) {
 
 // autres : scripts d'autres extensions dans la même page, chacun dans son monde ({ code, chrome })
 // chrome : ce que l'extension donne à ce script ; versPage : reçoit ce qu'il dit à la page (navigateur.mjs)
-export function ouvrirTheatre({ lire = version(null), obeit = () => true, duree = 1430, delaiSaut = 300, nom = '', autres = [], chrome, versPage } = {}) {
+// refuseSon : le navigateur ne lance rien avec le son tant que geste.actif n'est pas vrai
+export function ouvrirTheatre({ lire = version(null), refuseSon = false, obeit = () => true, duree = 1430, delaiSaut = 300, nom = '', autres = [], chrome, versPage } = {}) {
   let horloge = 1000;
   let numero = 0;
   const minuteurs = new Map();
   const poser = (f, ms, repete) => { minuteurs.set(++numero, { f, a: horloge + (ms || 0), ms: repete ? Math.max(1, ms) : null }); return numero; };
 
+  const geste = { isActive: false };
   const doc = new EventTarget();
   const fen = new EventTarget();
   class HTMLVideoElement extends EventTarget {}
   const video = new (class extends HTMLVideoElement {
-    duration = duree; paused = true; seeking = false; readyState = 4; volume = 1; muted = false; isConnected = true; error = null; temps = 0;
+    duration = duree; paused = true; seeking = false; readyState = 4; volume = 1; coupe = false; isConnected = true; error = null; temps = 0;
     get buffered() { return { length: 1, start: () => Math.max(0, this.temps - 30), end: () => Math.min(duree, this.temps + 40) }; }
     get currentTime() { return this.temps; }
+    get muted() { return this.coupe; }
+    // Rendre le son sans geste à une vidéo partie muette : Chromium l'arrête
+    set muted(m) {
+      const refuse = refuseSon && this.coupe && !m && !geste.isActive;
+      this.coupe = m;
+      if (refuse) this.pause();
+    }
     set currentTime(t) { deplacer(t); }
     contains() { return true; }
-    play() { if (this.paused) { this.paused = false; evt('play'); evt('playing'); } return Promise.resolve(); }
+    play() {
+      if (refuseSon && !this.muted && !geste.isActive) return Promise.reject(Object.assign(new Error('pas de geste'), { name: 'NotAllowedError' }));
+      if (this.paused) { this.paused = false; evt('play'); evt('playing'); }
+      return Promise.resolve();
+    }
     pause() { if (!this.paused) { this.paused = true; evt('pause'); } }
   })();
   // Comme dans une page : la vidéo d'abord, puis ceux qui écoutent au niveau du document
@@ -56,9 +69,10 @@ export function ouvrirTheatre({ lire = version(null), obeit = () => true, duree 
       sauts.push({ de: Math.round(video.temps), vers: Math.round(m.payload.time) });
       if (obeit(sauts.length, m.payload)) deplacer(m.payload.time);
     }
-    if (m.action === 'PLAY') video.play();
+    if (m.action === 'PLAY') video.play().catch(() => {});
     if (m.action === 'PAUSE') video.pause();
     if (m.action === 'SET_VOLUME' && Number.isFinite(m.payload.volume)) video.volume = m.payload.volume;
+    if (m.action === 'SET_VOLUME' && 'muted' in m.payload) video.muted = m.payload.muted;
   };
 
   Object.assign(doc, {
@@ -75,7 +89,7 @@ export function ouvrirTheatre({ lire = version(null), obeit = () => true, duree 
       clearTimeout: (n) => minuteurs.delete(n),
       clearInterval: (n) => minuteurs.delete(n),
       MutationObserver: class { observe() {} disconnect() {} },
-      navigator: { onLine: true },
+      navigator: { onLine: true, ...(refuseSon ? { userActivation: geste } : {}) },
       location: { ancestorOrigins: ['https://anime-sama.tv'], href: 'https://lecteur.test/embed', origin: 'https://lecteur.test', hostname: 'lecteur.test', protocol: 'https:' },
       addEventListener: fen.addEventListener.bind(fen), postMessage: (m) => versMain(m), top: haut, ...plus
     });
@@ -133,7 +147,7 @@ export function ouvrirTheatre({ lire = version(null), obeit = () => true, duree 
       vm.runInContext('journal = undefined', contexte);
       charger(monde({ chrome: neuf.chrome, journal: { noter: ecrire, alerte: ecrire, erreur: ecrire } }), neuf.lire || lire);
     },
-    dire, dit: (event) => recu.filter((m) => m.event === event), video, ordre, avancer, sauts, journal, evt, recu,
+    geste, dire, dit: (event) => recu.filter((m) => m.event === event), video, ordre, avancer, sauts, journal, evt, recu,
     // Un vrai appui de lui dans le lecteur
     toucher(type = 'pointerdown', plus = {}) {
       doc.dispatchEvent(Object.defineProperties(new Event(type), { isTrusted: { value: true }, ...Object.fromEntries(Object.entries(plus).map(([k, v]) => [k, { value: v }])) }));

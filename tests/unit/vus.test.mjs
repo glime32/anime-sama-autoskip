@@ -34,6 +34,18 @@ test('3x25 préparé pendant le 3x24 : sa fin, pas encore jouée, ne passe pas p
   assert.deepEqual([prepare.repeats[0].seen, arrive.repeats[0].seen], [true, false]);
 });
 
+test('5x01 : ce qui est noté du 4x25 décide, pas ce qui est noté du 5x25', async () => {
+  const [s4, s5] = ['mha:s4:vostfr', 'mha:s5:vostfr'];
+  const f = () => ({ meta: {}, repeats: [{ kind: 'recap', start: 20, end: 33, from: { saison: 4, ep: 25, at: 637 } }] });
+  const vu = async (ahead) => { const x = f(); await applyWatched(x, s5, 1, ahead); return x.repeats[0].seen; };
+  await noteWatched({ listenKey: s5, episode: 25, ranges: [[0, 100]] });
+  assert.equal(await vu(), true, 'rien de noté du 4x25');
+  await noteWatched({ listenKey: s4, episode: 25, ranges: [[0, 600]] });
+  assert.deepEqual([await vu(), await vu(true)], [false, true], 'arrêté avant ; ou encore en train de le regarder');
+  await noteWatched({ listenKey: s4, episode: 25, ranges: [[600, 1300]] });
+  assert.equal(await vu(), true);
+});
+
 // Une lecture jouée au quart de seconde, comme le lecteur la donne
 function lecture() {
   const morceaux = [];

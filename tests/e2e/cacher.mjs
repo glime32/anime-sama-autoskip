@@ -3,7 +3,14 @@
 //   node tests/e2e/cacher.mjs my-hero-academia/saison3 4 dossier-images [--lecteur Uqload] [--par bouton] [--limite 100]
 //   EXT=dossier1,dossier2 : avec une autre extension à côté, comme l'Upscaler ; son bouton doit se cacher aussi
 //   --par bouton : plein écran par le bouton du lecteur, et l'œil cliqué ; sinon F et H
+//   --cas discret,relance,lecteur,maj,chasse,retour : ce qui remplace le lecteur ou la page de l'extension (27/12, 23 h 08), puis fini
+//     discret : un remplaçant se prépare pendant une pause, puis prend la place, comme sur sa capture ; relance : le lecteur
+//     lâche en lecture (le même est relancé la première fois, un autre ensuite) ; lecteur : un autre lecteur est choisi ;
+//     maj : l'extension se met à jour, page ouverte ; chasse : une page ouverte par-dessus fait sortir du plein écran ;
+//     retour : sorti par Échap, revenu 4 s après
+//   --upscaler oui|non : le choix fait dans l'autre extension
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { attendre, ouvrirHelium } from '../banc/helium.mjs';
 
@@ -12,6 +19,8 @@ const option = (nom, defaut) => { const i = args.indexOf(nom); return i < 0 ? de
 const lecteur = option('--lecteur', 'Vidmoly');
 const par = option('--par', 'touches');
 const limiteSec = Number(option('--limite', 100));
+const cas = option('--cas', '').split(',').filter(Boolean);
+const upscaler = option('--upscaler', null);
 const [chemin, ep, dossier] = args;
 fs.mkdirSync(dossier, { recursive: true });
 
@@ -19,12 +28,22 @@ const debut = Date.now();
 let rates = 0;
 const dire = (...a) => console.log(`${((Date.now() - debut) / 1000).toFixed(1).padStart(5)}s`, ...a);
 const verdict = (bon, ...a) => { if (!bon) rates++; dire(bon ? 'bon  ' : 'RATÉ ', ...a); };
-const h = await ouvrirHelium({ extension: process.env.EXT || path.resolve(import.meta.dirname, '../..'), limiteSec, options: ['--screen-info={1920x1080}'], surErreur: (e) => dire('ERREUR', String(e).slice(0, 300)) });
+const extensions = (process.env.EXT || path.resolve(import.meta.dirname, '../..')).split(',');
+// Sur une copie : la mise à jour remplace les fichiers sous le navigateur, et deux navigateurs lancés à la même seconde sur
+// le même dossier préparent la même liste de pubs ; dans l'un, AutoSkip n'a pas démarré (27/12)
+const copie = fs.mkdtempSync(path.join(os.tmpdir(), 'autoskip-cacher-'));
+for (const f of ['src', 'icons', 'manifest.json']) fs.cpSync(`${extensions[0]}/${f}`, `${copie}/${f}`, { recursive: true });
+extensions[0] = copie;
+process.on('exit', () => fs.rmSync(copie, { recursive: true, force: true }));
+const h = await ouvrirHelium({ extension: extensions.join(','), limiteSec, options: ['--screen-info={1920x1080}'], surErreur: (e) => dire('ERREUR', String(e).slice(0, 300)) });
 const { js, page, cdp } = h;
 const nu = (u) => { try { return new URL(u).pathname; } catch { return null; } };
 const cadre = async () => {
   const src = await js(page, `document.getElementById('playerDF')?.src`);
-  const t = src && (await h.cibles()).filter((c) => c.type === 'iframe' && nu(c.url) === nu(src)).pop();
+  // Un lecteur relancé a la même adresse que l'ancien, à « neuf » près
+  const memes = src ? (await h.cibles()).filter((c) => c.type === 'iframe' && nu(c.url) === nu(src)) : [];
+  const neuf = (u) => new URL(u).searchParams.get('neuf');
+  const t = memes.filter((c) => neuf(c.url) === neuf(src)).pop() || memes.pop();
   return t ? h.entrer(t) : null;
 };
 const souris = (type, x, y) => cdp('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1 }, page);
@@ -67,9 +86,26 @@ const enPlein = () => js(page, 'Boolean(document.fullscreenElement)');
 // L'extension défend ses sauts contre tout déplacement sans geste : on insiste
 const placer = async (t) => { for (let i = 0; i < 8; i++) { await js(await cadre(), `document.querySelector('video').currentTime = ${t}`); await attendre(1000); if (Math.abs((await video()).t - t) < 6) return; } };
 
+// Tout ce qui se montre, même un instant, pendant que « fini » n'est pas vrai
+const guetter = async (fini, sec) => {
+  const vus = new Set();
+  let encore = 8;
+  for (const jusque = Date.now() + sec * 1000; Date.now() < jusque && encore;) {
+    for (const x of (await visibles()) || []) vus.add(x);
+    if (encore < 8 || (await fini())) encore--;
+    await attendre(120);
+  }
+  verdict(!vus.size, `pendant ce temps : ${vus.size ? [...vus].slice(0, 9).join(' | ') : 'rien ne s’est montré'}`);
+  return encore < 8;
+};
+const fond = async (fin) => { const t = (await h.cibles()).find((c) => c.type === 'service_worker' && c.url.endsWith(fin)); return t && h.entrer(t); };
+const nomLecteur = () => js(page, `document.getElementById('selectLecteurs').selectedOptions[0].textContent.trim()`);
+
 try {
   // Une page ouverte avant l'extension resterait sans elle
   for (let i = 0; i < 25 && !(await h.cibles()).some((c) => c.type === 'service_worker' && c.url.includes('service-worker')); i++) await attendre(200);
+  if (!(await fond('service-worker.js'))) throw new Error('AutoSkip n’a pas démarré');
+  if (upscaler) dire('Upscaler :', await js(await fond('/fond.js'), `chrome.storage.local.set({ choix: ${upscaler === 'oui'}, lourds: [] }).then(() => chrome.storage.local.get('choix')).then(JSON.stringify)`));
   await h.aller(`https://anime-sama.tv/catalogue/${chemin}/vostfr/`);
   for (let i = 0; i < 60 && !(await js(page, `document.getElementById('selectEpisodes')?.options.length > 0`)); i++) await attendre(300);
   await attendre(1200);
@@ -122,6 +158,81 @@ try {
   } else await touche('h');
   await attendre(500);
   await cache('caché, en lecture');
+
+  // La panne est annoncée par le lecteur en place, comme quand il lâche ; la suite est la vraie
+  const dit = async (event, payload) => js(await cadre(), `top.postMessage({ channel: 'AS_IFRAME_HOST', event: '${event}', payload: ${JSON.stringify(payload)} }, '*')`);
+  const marquer = () => js(page, `document.getElementById('playerDF').dataset.vieux = 1`);
+  const remplace = () => js(page, `!document.getElementById('playerDF')?.dataset.vieux`);
+  const CAS = {
+    async discret() {
+      await marquer();
+      await dit('PLAYER_SICK', { reason: 'refus', at: (await video()).t });
+      await attendre(2000);
+      if (!(await video()).pause) await bascule(() => clic(640, 400));
+      await guetter(() => false, 12);
+      verdict(await enPlein(), 'un remplaçant se prépare : plein écran gardé');
+      await dit('PLAYER_BROKEN', { reason: 'lecteur', at: (await video()).t, paused: true });
+      return remplace;
+    },
+    async relance() { await marquer(); await dit('PLAYER_BROKEN', { reason: 'essai', at: (await video()).t, paused: false }); return remplace; },
+    async lecteur() {
+      const avant = await js(page, `document.getElementById('playerDF').src`);
+      await js(page, `(() => { const l = document.getElementById('selectLecteurs'); l.selectedIndex = [...l.options].findIndex((o, i) => i !== l.selectedIndex && /vidmoly|uqload|voe/i.test(o.textContent)); l.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      return async () => (await js(page, `document.getElementById('playerDF')?.src`)) !== avant && Boolean((await cadre()) && (await js(await cadre(), `Boolean(document.querySelector('video'))`)));
+    },
+    async maj() {
+      await js(page, `document.getElementById('asBareBtn').dataset.vieux = 1`);
+      const m = JSON.parse(fs.readFileSync(`${copie}/manifest.json`, 'utf8'));
+      fs.writeFileSync(`${copie}/manifest.json`, JSON.stringify({ ...m, version: '99.0' }));
+      cdp('Runtime.evaluate', { expression: 'chrome.runtime.reload()' }, await fond('service-worker.js'), 1000);
+      return () => js(page, `Boolean(document.getElementById('asBareBtn')) && !document.getElementById('asBareBtn').dataset.vieux`);
+    },
+    async retour() {
+      await js(page, `document.exitFullscreen()`);
+      await attendre(4000);
+      verdict(!(await enPlein()) && !(await js(page, `Boolean(document.querySelector('.as-nu'))`)), 'sorti : tout se voit');
+      await touche('f');
+      await attendre(300);
+      return enPlein;
+    },
+    async chasse() {
+      // Dans les 2,5 s : plus tard, sans fenêtre, rien ne distingue une page de pub d'Échap
+      for (const t of ['f', 'f']) { await touche(t); await attendre(500); }
+      // Revenu dans la minute, tout est resté caché (CAC2) : H le montrerait
+      if (!(await js(page, `Boolean(document.querySelector('.as-nu'))`))) await touche('h');
+      await attendre(300);
+      await cdp('Runtime.evaluate', { userGesture: true, expression: `window.open('https://example.com/', '_blank')` }, page);
+      await attendre(1200);
+      dire('      sorti :', !(await enPlein()));
+      for (const t of (await h.cibles()).filter((c) => c.type === 'page' && /example\.com/.test(c.url))) await cdp('Target.closeTarget', { targetId: t.targetId });
+      await cdp('Page.bringToFront', {}, page);
+      for (let i = 0; i < 32 && !(await enPlein()); i++) await attendre(250);
+      return enPlein;
+    }
+  };
+  for (const c of cas) {
+    dire(`--- ${c}, sur ${await nomLecteur()}`);
+    // Débit bridé : Vidmoly relancé échoue parfois, un autre lecteur est alors préparé
+    verdict(await guetter(await CAS[c](), c === 'relance' ? 70 : 25), `${c} : fait, sur ${await nomLecteur()}, plein écran ${await enPlein()}`);
+    if (c === 'lecteur') for (let i = 0; i < 5 && !(await joue(12)); i++) await clic(640, 400);
+    if (!/discret|maj|chasse|retour/.test(c)) verdict(await joue(80), 'il joue', JSON.stringify(await video()));
+    await agiter();
+    await cache(`${c}, souris agitée`);
+    if (!(await video()).pause) await bascule(() => clic(640, 400));
+    await agiter();
+    await attendre(500);
+    await cache(`${c}, en pause`, `cas-${c}`);
+    if (await js(await cadre(), `Boolean(document.querySelector('#resume-overlay'))`)) dire('      « Resume watching? » est là, caché');
+    await bascule(() => clic(640, 400));
+  }
+  if (cas.length) {
+    await touche('h');
+    await agiter();
+    await attendre(400);
+    const la = (await visibles())?.length;
+    verdict(la > 3, `H : tout revient, ${la} éléments`);
+    throw null;
+  }
 
   verdict((await espace()) || !espaceMarche, 'espace : comme avant');
   await cache('après espace');
@@ -194,10 +305,15 @@ try {
   await touche('f');
   await attendre(1200);
   await agiter();
-  verdict(await enPlein() && (await visibles())?.length > 3, 'plein écran suivant : les boutons sont là');
+  verdict(await enPlein(), 'plein écran repris');
+  await cache('repris dans la minute');
 } catch (e) {
-  verdict(false, 'échec', e.stack);
+  if (e) verdict(false, 'échec', e.stack);
 } finally {
+  if (rates) {
+    const lignes = (await js(await fond('service-worker.js'), `journal.vider().then(() => journal.lire())`, 4000)) || [];
+    for (const { t, e, d } of lignes.filter((x) => /secours|serveur|muet|malade|panne|plein|tout_cache|reprise|suite_ratee/.test(x.e))) console.log(`      ${t.slice(11, 23)} ${e} ${JSON.stringify(d).slice(0, 230)}`);
+  }
   h.fermer();
 }
 dire(rates ? `${rates} RATÉS` : 'tout est bon');

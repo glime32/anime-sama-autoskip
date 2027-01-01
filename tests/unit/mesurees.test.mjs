@@ -47,9 +47,46 @@ test('saisons livrées : aucun résumé sauté d office tant que l original n a 
       const ts = decide({ found: m.found, base: { recap: { start: 0, end: 60 }, postOpRecap: { start: m.found.op?.end ?? 0, end: (m.found.op?.end ?? 0) + 45 }, intermissions: [], meta: {} }, duration: m.duration });
       const l = globalThis.asPassages.buildPassages(ts, REGLAGES).filter((p) => ['recap', 'post-op-recap', 'replay'].includes(p.kind) && p.mode === 'auto');
       assert.deepEqual(l, [], `${f} épisode ${n}`);
-      for (const r of ts.repeats) assert.ok(r.end - r.start >= 2 && r.from.ep <= Number(n), `${f} épisode ${n}`);
+      for (const r of ts.repeats) assert.ok(r.end - r.start >= 2 && (r.from.saison ? n === '1' : r.from.ep <= Number(n)), `${f} épisode ${n}`);
     }
   }
+});
+
+test('28/12 « ca c un enorme resumé » : 5x01, la fin de la saison 4 sautée où c est prouvé, un bouton pour tout le reste, la suite gardée', () => {
+  const m = lire('41587.json').episodes[1];
+  const ts = decide({ found: m.found, base: { intermissions: [], meta: {} }, duration: m.duration });
+  assert.ok(ts.repeats.every((r) => r.from.saison === 4 && r.from.ep === 25));
+  for (const r of ts.repeats) r.seen = true;
+  const l = globalThis.asPassages.buildPassages(ts, REGLAGES).filter((p) => p.kind === 'recap');
+  const auto = l.filter((p) => p.mode === 'auto');
+  assert.deepEqual([auto[0].start, auto.at(-1).end], [20, 147.5]);
+  assert.ok(l.filter((p) => p.mode === 'button' && p.start < 260).every((p) => p.goal === 163.5), JSON.stringify(l));
+  assert.ok(l.every((p) => p.end <= 164 || p.start >= 260), 'la scène de classe, neuve, reste entière');
+});
+
+test('28/12 à 4:27 « encore chiant » : 5x01, la narration avant l opening a son bouton, qui mène après l opening ; jamais sautée d office', () => {
+  const m = lire('41587.json').episodes[1];
+  const ts = decide({ found: m.found, base: { intermissions: [], meta: {} }, duration: m.duration });
+  for (const r of ts.repeats) r.seen = true;
+  const sauts = [];
+  const vus = [];
+  const s = globalThis.asPassages.createSkipper({ seek: (to) => sauts.push(to), prompt: (p) => vus.push(p), landed() {}, next() {}, log() {} });
+  s.reset(globalThis.asPassages.buildPassages(ts, REGLAGES));
+  s.tick(200);
+  assert.equal(vus.filter(Boolean).length, 0, 'rien pendant la classe');
+  s.tick(267);
+  assert.deepEqual(sauts, [], 'images neuves : pas de saut seul');
+  s.skipNow(vus.at(-1).id, 267);
+  assert.deepEqual(sauts, [m.found.op.end]);
+});
+
+test('4x18 : la narration du 4x01, mêmes images et mêmes phrases, sautée d office une fois vue', () => {
+  const m = lire('38408.json').episodes[18];
+  const ts = decide({ found: m.found, base: { intermissions: [], meta: {} }, duration: m.duration });
+  assert.ok(ts.repeats.some((r) => r.kind === 'recap' && r.from.ep === 1));
+  for (const r of ts.repeats) r.seen = true;
+  const l = globalThis.asPassages.buildPassages(ts, REGLAGES).filter((p) => p.kind === 'recap' && p.mode === 'auto');
+  assert.deepEqual([l[0].start, l.at(-1).end], [2, 49.5]);
 });
 
 test('3x23 et 3x25 : résumé d avant l opening sauté d office en entier, une fois l original vu', () => {

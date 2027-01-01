@@ -110,6 +110,16 @@ export function dejaDite(ici, sources) {
   return mieux;
 }
 
+// La même présentation, redite sur d'autres images (5x01, « encore chiant », 28/12) : rien à sauter d'office, mais un bouton.
+// Trois vraies phrases au moins, toutes dites avant l'opening d'un épisode d'avant.
+export function narration(ep, debuts, op) {
+  const dites = phrases(ep).filter(({ l, at }) => at < op.start && l.length >= REGLE.phrase && dejaDite(l, debuts).mots <= REGLE.dite / 1.5).map((p) => p.at);
+  const groupes = [];
+  for (const t of dites) if (groupes.at(-1)?.at(-1) >= t - 2 * REGLE.suite) groupes.at(-1).push(t); else groupes.push([t]);
+  const g = groupes.findLast((x) => x.length >= 3);
+  return g ? { start: g[0], end: g.at(-1) + 2, phrases: g.length } : null;
+}
+
 function ecartSon(a, i, b, j) {
   const long = Math.round(2 * FP_FPS);
   let mieux = 0.5;
@@ -316,19 +326,48 @@ export function resumes(l, bords) {
 
 // L'original d'un morceau est parfois lui-même une répétition, déjà sautée : c'est la toute première fois qui compte pour
 // savoir s'il l'a vue
-export function premier(saison, from) {
+export function premier(saison, from, avant = null) {
+  if (from.ep <= 0) {
+    const la = premier(avant.repetes, { ep: avant.dernier + from.ep, at: from.at });
+    return { ep: la.ep - avant.dernier, at: la.at };
+  }
   const m = Object.values(saison[from.ep] || {}).flat().find((x) => from.at >= x.start - 0.5 && from.at < x.end - 1);
-  return m ? premier(saison, { ep: m.from.ep, at: Math.round((m.from.at + from.at - m.start) * 10) / 10 }) : from;
+  return m ? premier(saison, { ep: m.from.ep, at: Math.round((m.from.at + from.at - m.start) * 10) / 10 }, avant) : from;
 }
 
-export function episodeEntier(dossier, n, saison, { fin = 240 } = {}) {
-  const lire = (k) => charger(dossier, k, saison[k]?.found);
+// Les premiers épisodes d'une saison rejouent la fin de celle d'avant (5x01, 28/12) : son dernier épisode porte ici le numéro 0,
+// l'avant-dernier -1.
+export function saisonAvant(dossier, donnees) {
+  const saison = JSON.parse(fs.readFileSync(donnees, 'utf8')).episodes;
+  const repetes = Object.fromEntries(Object.entries(saison).map(([n, e]) => [n, Object.fromEntries(Object.entries(e.found.repeats || {}).map(([z, l]) => [z, l.filter((m) => !m.from.saison)]))]));
+  return { dossier, saison, repetes, dernier: Math.max(...Object.keys(saison).map(Number)) };
+}
+
+export function episodeEntier(dossier, n, saison, { fin = 240, avant: precedente = null } = {}) {
+  const lire = (k) => {
+    if (k > 0 || !precedente) return charger(dossier, k, saison[k]?.found);
+    const vrai = precedente.dernier + k;
+    const o = charger(precedente.dossier, vrai, precedente.saison[vrai]?.found);
+    return o && { ...o, n: k };
+  };
   const { found } = saison[n];
   const ep = lire(n);
   if (!ep) return null;
-  const avant = Array.from({ length: AVANT }, (_, k) => lire(n - 1 - k)).filter(Boolean);
+  // La fin de la saison d'avant ne sert qu'au premier épisode : dans le 4x02, elle ne donnait qu'un souvenir
+  const avant = Array.from({ length: AVANT }, (_, k) => n - 1 - k).filter((k) => k > 0 || n === 1).map(lire).filter(Boolean);
   const op = found?.op && found.op.start < 420 ? found.op : null;
+  // La présentation du monde revient de bien plus loin que quatre épisodes (4x18 rejoue celle du 4x01), toujours avant l'opening :
+  // des plus vieux, on ne prend que ce début-là. Tout le reste y serait un souvenir.
+  const debut = (k) => {
+    const t = (k > 0 ? saison[k] : precedente.saison[precedente.dernier + k])?.found?.op?.start;
+    const o = t >= REGLE.court && t < 420 && lire(k);
+    return o && { ...o, vues: o.vues.slice(0, Math.floor(t * 2)), phrases: null };
+  };
+  const debuts = Array.from({ length: n - 1 + (precedente?.dernier ?? 0) }, (_, k) => debut(n - 1 - k)).filter(Boolean);
+  const vieux = debuts.filter((o) => o.n < n - AVANT);
   const start = avant.length ? juger(ep, avant, 0, op ? op.start : fin) : [];
+  // À part : mêlés aux autres, ils brouillent le chemin (4x14, 3x23)
+  if (op && vieux.length) for (const [i, c] of juger(ep, vieux, 0, op.start).entries()) if (c.preuve && !start[i].preuve) start[i] = c;
   const afterOp = op && avant.length ? juger(ep, avant, op.end, op.end + fin) : [];
   const oeil = found?.eyecatch;
   const replay = oeil ? juger(ep, [ep], oeil.end, oeil.end + 40).map((c) => (c.at < oeil.start - 60 || c.at >= oeil.start ? { ...c, image: false, preuve: null } : c)) : [];
@@ -336,6 +375,7 @@ export function episodeEntier(dossier, n, saison, { fin = 240 } = {}) {
   const deSuite = (l, bord) => { const out = []; let fin_ = bord; for (const m of l) { if (m.start - fin_ > REGLE.suite) break; out.push(m); fin_ = m.end; } return out; };
   return {
     cases: { start, afterOp, replay },
+    narration: op ? narration(ep, debuts, op) : null,
     repeats: {
       start: resumes(morceaux(start), op ? [0, op.start] : [0]),
       afterOp: op ? resumes(deSuite(morceaux(afterOp), op.end), [op.end]) : [],
@@ -348,6 +388,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
   const option = (nom) => { const i = args.indexOf(nom); return i < 0 ? null : args.splice(i, 2)[1]; };
   const sortie = option('--json');
+  // --avant dossier/,src/data/38408.json : la saison d'avant
+  const avant = option('--avant')?.split(',');
+  const precedente = avant ? saisonAvant(...avant) : null;
   const detail = args.includes('--detail');
   const [dossier, donnees, plage = '1-30'] = args.filter((a) => !a.startsWith('--'));
   const [de, a = de] = plage.split('-').map(Number);
@@ -355,13 +398,12 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const mn = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
   const tout = {};
   for (let n = de; n <= a; n++) {
-    const r = saison[n] && episodeEntier(dossier, n, saison);
+    const r = saison[n] && episodeEntier(dossier, n, saison, { avant: precedente });
     if (!r) continue;
     tout[n] = Object.fromEntries(Object.entries(r.repeats).filter(([, l]) => l.length));
-    for (const m of Object.values(tout[n]).flat()) m.from = premier(tout, m.from);
+    for (const m of Object.values(tout[n]).flat()) m.from = premier(tout, m.from, precedente);
     console.log(`e${n} : ${Object.entries(tout[n]).map(([z, l]) => `${z} ${l.map((x) => `${mn(x.start)}→${mn(x.end)} (${x.from.ep}, ${mn(x.from.at)}, ${x.proof.slice(9)})`).join(' ; ')}`).join(' | ') || 'rien'}`);
     if (detail) for (const [z, l] of Object.entries(r.cases)) for (const c of l) if (c.image || z === 'start') console.log(`   ${z} ${mn(c.t)} ${c.image ? `${c.ep} ${mn(c.at)} encre ${c.encre} mots ${c.mots.toFixed(2)} son ${c.son.toFixed(2)}` : 'image neuve'} ${c.preuve || ''}`);
-    garde.delete(`${dossier}/${n - AVANT}`);
   }
   if (sortie) fs.writeFileSync(sortie, JSON.stringify(tout));
 }
